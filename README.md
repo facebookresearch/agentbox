@@ -1,7 +1,7 @@
 # AgentBox
 
 > [!WARNING]
-> AgentBox is under construction. APIs, behavior, and documentation may
+> AgentBox is under construction. APIs and documentation may
 > change without notice.
 
 AgentBox is a distributed container orchestrator for AI agents. It is built for
