@@ -32,6 +32,12 @@ pip install -e .
 ```
 
 ### API
+**Local:**
+To get started, you can run the following locally to do a "hello world" example from *within* a `container`.
+Note that `machines` are your the abstractions to the host, and you can also run commands on them (e.g., `uname`).
+Thus, the API of AgentBox lets you run commands either with or without containers, and we typically use the host
+to "bootstrap" the containers (e.g., efficiently create setup files used by many containers on one host).
+
 ```python
 from agentbox import AgentBoxManager, Container
 
@@ -44,7 +50,11 @@ with AgentBoxManager.create_local(num_workers=1) as manager:
             print(result.stdout)
 ```
 
-To run on Slurm instead, replace the manager:
+**Slurm:**
+To run on Slurm instead, replace the manager and use the same machine/container API except in a distributed context.
+In this context, the `machines` are Slurm allocations, which may themselves be using containerization technology
+under the hood to isolate resources (e.g., using only a fraction of a node's CPUs/memory/GPUs).
+AgentBox then provides the ability to nest application-level containers on top of these allocations using a uniform API.
 
 ```python
 from agentbox import AgentBoxManager, SlurmAllocation
