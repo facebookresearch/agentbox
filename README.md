@@ -20,10 +20,18 @@ been refactored and improved. AgentBox uses
 
 Requires Python 3.12+. Containers additionally need `apptainer` on the worker.
 
+### Installation
+**Install from [pypi](https://pypi.org/project/fair-agentbox/):**
+```bash
+pip install fair-agentbox
+```
+
+**Install from source (this repo):**
 ```bash
 pip install -e .
 ```
 
+### API
 ```python
 from agentbox import AgentBoxManager, Container
 
