@@ -70,6 +70,8 @@ limactl start --name=apptainer \
 apptainer exec docker://alpine echo ok
 ```
 
+Once done, you should be able to run `apptainer --help`.
+
 ## Development checks
 
 [`CONTRIBUTING.md`](../CONTRIBUTING.md) and
