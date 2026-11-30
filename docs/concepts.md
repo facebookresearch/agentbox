@@ -107,7 +107,7 @@ forms inside an event loop; sync calls block on Monarch futures.
 AgentBox is a distributed container orchestrator, meaning it inherits the security
 of the underlying sandboxing/containerization abstraction.
 Users of AgentBox can isolate the container from the host and other containers by passing in the
-appropriate flags into the container.
+appropriate flags into the container (see [Containers](containers.md#isolation-defaults)).
 It is good practice to check that the container construction indeed isolates the resources
 (e.g., process, filesystem, networking, etc.) that were intended to be isolated.
 Combining AgentBox with other isolation measures (e.g., isolating the cluster itself, minimizing colocation of other jobs)
