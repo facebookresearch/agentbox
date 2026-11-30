@@ -52,7 +52,8 @@ which never follows a symlink the container planted. A directory crosses as one
 tar archive that the image's `tar` packs or unpacks, so the host never walks a
 tree the container can change; directory copies need `tar` in the image, and
 on upload that `tar` decides how entries already in the destination are
-treated.
+treated. One can also use bind mounts with a shared filesystem to implement
+out-of-band communication.
 
 ## Services
 
@@ -61,6 +62,9 @@ The container shares the worker's network namespace unless
 at the worker's address without port mapping. The application is responsible
 for readiness checks, authentication, exposure, and shutdown (stop the
 process, or let `Container.stop()` tear down the instance).
+To limit networking (e.g., no internet access), a common pattern is to
+use `network="none"` and expose it through a Unix domain socket in a
+bind-mounted directory.
 
 ## Lifecycle
 
