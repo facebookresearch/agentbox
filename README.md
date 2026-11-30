@@ -34,9 +34,11 @@ pip install -e .
 ### API
 **Local:**
 To get started, you can run the following locally to do a "hello world" example from *within* a `container`.
-Note that `machines` are your the abstractions to the host, and you can also run commands on them (e.g., `uname`).
+Note that `machines` are the abstractions to the host, and you can also run commands on them (e.g., `uname`).
 Thus, the API of AgentBox lets you run commands either with or without containers, and we typically use the host
 to "bootstrap" the containers (e.g., efficiently create setup files used by many containers on one host).
+In agentic systems, one can use these APIs to set up an environment for an agent, launch the agent in the environment, and then
+grade the agent or otherwise extract the results from the container (using the `upload` and `download` commands described in [Core concepts](docs/concepts.md)).
 
 ```python
 from agentbox import AgentBoxManager, Container
