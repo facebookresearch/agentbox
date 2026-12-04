@@ -876,16 +876,38 @@ class Container(ExecutionTarget):
         with self._machine._lifecycle_lock:
             self._machine._containers.discard(self)
 
+    def _needs_teardown(self) -> bool:
+        return self._running or any(
+            d is not None for d in (self._staging_dir, self._cwd_dir, self._host_dir)
+        )
+
+    def _take_actor_mesh(self) -> ActorMesh[_ContainerActor] | None:
+        """Detach the actor mesh for the caller to stop, once the instance is down.
+
+        A running instance keeps its mesh so that a failed stop can be retried.
+        """
+        if self._running:
+            return None
+        actor, self._actor_mesh = self._actor_mesh, None
+        return actor
+
     def stop(self) -> None:
         """Stop the Apptainer instance and clean up the staging directories.
 
         For a running container, confirm shutdown before staging cleanup. Retain
         its state on stop failure so shutdown can be retried. Directory cleanup
         remains best-effort; attempt both RPCs and retain paths on reported errors.
+        Once the instance is down, also stop the container's worker-side actor.
+        Lifecycle calls (``start``/``stop``/``is_running``) on one container must
+        not run concurrently.
         """
-        if self._actor_mesh is None:
+        if self._actor_mesh is None and not self._needs_teardown():
             return
-        actor = self._actor_mesh
+        # The actor is gone here only after an earlier stop brought the instance
+        # down (and stopped its actor) but a cleanup RPC failed, leaving that
+        # directory's path set. Spawn a fresh actor to finish the cleanup; it is
+        # stopped again below.
+        actor = self._ensure_actor()
 
         first_error: Exception | None = None
 
@@ -921,14 +943,19 @@ class Container(ExecutionTarget):
             else:
                 self._host_dir = None
 
+        Machine._stop_mesh(self._take_actor_mesh())
         if first_error is not None:
             raise first_error
 
     async def astop(self) -> None:
         """Async-native counterpart of :meth:`stop` (awaits the cleanup RPCs)."""
-        if self._actor_mesh is None:
+        if self._actor_mesh is None and not self._needs_teardown():
             return
-        actor = self._actor_mesh
+        # The actor is gone here only after an earlier stop brought the instance
+        # down (and stopped its actor) but a cleanup RPC failed, leaving that
+        # directory's path set. Spawn a fresh actor to finish the cleanup; it is
+        # stopped again below.
+        actor = self._ensure_actor()
 
         first_error: Exception | None = None
 
@@ -964,6 +991,7 @@ class Container(ExecutionTarget):
             else:
                 self._host_dir = None
 
+        await Machine._astop_mesh(self._take_actor_mesh())
         if first_error is not None:
             raise first_error
 
@@ -1003,6 +1031,9 @@ class Container(ExecutionTarget):
 
     def is_running(self) -> bool:
         """Check whether the Apptainer instance is running on the remote node."""
+        if self._actor_mesh is None and not self._running:
+            # Stopped (or never started): don't spawn an actor nothing would stop.
+            return False
         actor = self._ensure_actor()
         return bool(
             actor.is_running.choose(
