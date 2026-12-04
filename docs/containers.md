@@ -71,7 +71,10 @@ bind-mounted directory.
 Use `with Container(...)` / `async with Container(...)`, or call
 `start`/`astart` and `stop`/`astop` explicitly. `start_timeout` bounds image
 pulls and instance startup. Containers must be stopped before their
-`Machine` lease is released.
+`Machine` lease is released. `stop` also stops the container's worker-side
+actor once the instance is down, so a long-lived `Machine` can run many
+containers in turn without accumulating actors. Don't call `start`, `stop` or
+`is_running` on the same container concurrently.
 
 Runnable entry points:
 [`container_demo.py`](../examples/container_demo.py) (commands, interactive
