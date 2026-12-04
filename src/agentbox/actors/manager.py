@@ -27,7 +27,11 @@ from contextlib import asynccontextmanager, contextmanager, ExitStack
 from time import monotonic as _monotonic
 from typing import Any, AsyncGenerator, Callable, cast, Generator, TYPE_CHECKING
 
-from agentbox.actors.machine import Machine
+from agentbox.actors.machine import (
+    _check_task_pool_capacity,
+    DEFAULT_TASK_POOL_CAPACITY,
+    Machine,
+)
 from agentbox.actors.mesh_schema import (
     FAULT_POLICY,
     fault_scope,
@@ -660,7 +664,12 @@ class AgentBoxManager:
                         "Timed out waiting for an available machine"
                     ) from wait_error
 
-    def _connect_machine(self, handle: ResourceHandle, worker_name: str) -> Machine:
+    def _connect_machine(
+        self,
+        handle: ResourceHandle,
+        worker_name: str,
+        task_pool_capacity: int = DEFAULT_TASK_POOL_CAPACITY,
+    ) -> Machine:
         """Connect to an acquired worker, retrying transient failures.
 
         If connecting fails for good or is interrupted, the handle goes back to
@@ -670,7 +679,10 @@ class AgentBoxManager:
             for attempt in range(1, _CONNECT_ATTEMPTS + 1):
                 try:
                     return Machine.from_handle(
-                        handle, mesh_name=worker_name, metadata_actor_name=worker_name
+                        handle,
+                        mesh_name=worker_name,
+                        metadata_actor_name=worker_name,
+                        task_pool_capacity=task_pool_capacity,
                     )
                 except Exception:
                     if attempt == _CONNECT_ATTEMPTS:
@@ -686,14 +698,20 @@ class AgentBoxManager:
             raise
 
     async def _aconnect_machine(
-        self, handle: ResourceHandle, worker_name: str
+        self,
+        handle: ResourceHandle,
+        worker_name: str,
+        task_pool_capacity: int = DEFAULT_TASK_POOL_CAPACITY,
     ) -> Machine:
         """Async-native counterpart of :meth:`_connect_machine`."""
         try:
             for attempt in range(1, _CONNECT_ATTEMPTS + 1):
                 try:
                     return await Machine.afrom_handle(
-                        handle, mesh_name=worker_name, metadata_actor_name=worker_name
+                        handle,
+                        mesh_name=worker_name,
+                        metadata_actor_name=worker_name,
+                        task_pool_capacity=task_pool_capacity,
                     )
                 except Exception:
                     if attempt == _CONNECT_ATTEMPTS:
@@ -735,6 +753,7 @@ class AgentBoxManager:
         *,
         blocking: bool = True,
         timeout: float | None = None,
+        task_pool_capacity: int = DEFAULT_TASK_POOL_CAPACITY,
     ) -> Generator[Machine, None, None]:
         """Acquire a worker, wrap it as a :class:`Machine`, and release on exit.
 
@@ -743,6 +762,8 @@ class AgentBoxManager:
         acquisition once and raise :class:`PoolExhaustedError` if no worker is
         available; *timeout* only applies when *blocking* is true. The timeout
         covers pool capacity, not worker connection setup.
+        *task_pool_capacity* is passed to the :class:`Machine` (how many of its
+        commands run at once).
 
         .. todo:: Warm proc_mesh cache.
             Every call here ends with ``Machine.release()`` tearing down the
@@ -768,13 +789,14 @@ class AgentBoxManager:
             so eviction can be lazy via a ``live_slot_keys`` endpoint.
         """
         timeout = self._normalize_machine_acquire_timeout(timeout)
+        _check_task_pool_capacity(task_pool_capacity)
         handle = self._acquire_resource_handle(
             blocking=blocking,
             timeout=timeout,
         )
         logger.info("Acquired machine: handle=%s", handle.handle_id)
         worker_name = make_scoped_name("worker", self._fault_scope, handle.handle_id)
-        machine = self._connect_machine(handle, worker_name)
+        machine = self._connect_machine(handle, worker_name, task_pool_capacity)
         # Record the client-side proc-mesh helper processes just spawned by
         # the connect, while they are still descendants of this process, so
         # the exit reaper can clean them up even after Monarch orphans them.
@@ -814,6 +836,7 @@ class AgentBoxManager:
         *,
         blocking: bool = True,
         timeout: float | None = None,
+        task_pool_capacity: int = DEFAULT_TASK_POOL_CAPACITY,
     ) -> AsyncGenerator[Machine, None]:
         """Async-native counterpart of :meth:`acquire_machine`.
 
@@ -824,17 +847,18 @@ class AgentBoxManager:
         ``timeout=None`` waits indefinitely for pool capacity. Nonblocking
         acquisition raises :class:`PoolExhaustedError` immediately when the pool
         is empty; *timeout* only applies when *blocking* is true. The timeout does
-        not cover worker connection setup.
-
+        not cover worker connection setup. *task_pool_capacity* is as for
+        :meth:`acquire_machine`.
         """
         timeout = self._normalize_machine_acquire_timeout(timeout)
+        _check_task_pool_capacity(task_pool_capacity)
         handle = await self._aacquire_resource_handle(
             blocking=blocking,
             timeout=timeout,
         )
         logger.info("Acquired machine: handle=%s", handle.handle_id)
         worker_name = make_scoped_name("worker", self._fault_scope, handle.handle_id)
-        machine = await self._aconnect_machine(handle, worker_name)
+        machine = await self._aconnect_machine(handle, worker_name, task_pool_capacity)
         from agentbox.process import track_monarch_descendants
 
         track_monarch_descendants()

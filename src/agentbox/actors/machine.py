@@ -69,7 +69,15 @@ logger = logging.getLogger(__name__)
 _MESH_STOP_TIMEOUT = 10.0
 # Index of each Machine, used to spread Machines over client-side transfer procs.
 _transfer_shards = itertools.count()
-_DEFAULT_TASK_POOL_SIZE = 16
+DEFAULT_TASK_POOL_CAPACITY = 16
+"""Default number of commands a :class:`Machine` runs at once (see
+``task_pool_capacity``)."""
+
+
+def _check_task_pool_capacity(capacity: int) -> int:
+    if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity < 1:
+        raise ValueError(f"task_pool_capacity must be a positive int, got {capacity!r}")
+    return capacity
 
 
 class _MachineActor(Actor):
@@ -113,6 +121,13 @@ class Machine(ExecutionTarget):
 
     Args:
         proc_mesh: The Monarch ProcMesh connected to the remote machine.
+        task_pool_capacity: Maximum number of commands (``run``/``arun`` on
+            the machine and its containers, including the helper commands of
+            container uploads/downloads) that execute at once; further commands wait in FIFO order, and their
+            timeouts start when they begin executing. A long-running command
+            holds its slot until it exits, so this also bounds how many
+            long-lived workloads (e.g. agent runs) can share the machine.
+            Defaults to :data:`DEFAULT_TASK_POOL_CAPACITY`.
         _record_init: When ``True`` (default), the constructor issues the
             worker-side readiness-probe RPC synchronously. When ``False``
             the caller is responsible for it; the async factories (:meth:`acreate`
@@ -129,7 +144,10 @@ class Machine(ExecutionTarget):
         proc_mesh: ProcMesh,
         _record_init: bool = True,
         _metadata_actor_name: str | None = None,
+        *,
+        task_pool_capacity: int = DEFAULT_TASK_POOL_CAPACITY,
     ) -> None:
+        self._task_pool_capacity = _check_task_pool_capacity(task_pool_capacity)
         self._proc_mesh = proc_mesh
         self._metadata_actor_name = _metadata_actor_name
         self._actor_mesh: ActorMesh[_MachineActor] | None = None
@@ -173,6 +191,7 @@ class Machine(ExecutionTarget):
         *,
         mesh_name: str | None = None,
         metadata_actor_name: str | None = None,
+        task_pool_capacity: int = DEFAULT_TASK_POOL_CAPACITY,
     ) -> Machine:
         """Create a :class:`Machine` from a :class:`ResourceHandle`.
 
@@ -182,11 +201,13 @@ class Machine(ExecutionTarget):
         """
         from agentbox.actors.connector import connect as _connect
 
+        _check_task_pool_capacity(task_pool_capacity)
         result = _connect(handle, mesh_name=mesh_name)
         try:
             machine = cls(
                 proc_mesh=result.proc_mesh,
                 _metadata_actor_name=metadata_actor_name,
+                task_pool_capacity=task_pool_capacity,
             )
         except BaseException:
             # The readiness probe failed: don't leak the connection we just made.
@@ -205,6 +226,8 @@ class Machine(ExecutionTarget):
     async def acreate(
         cls,
         proc_mesh: ProcMesh,
+        *,
+        task_pool_capacity: int = DEFAULT_TASK_POOL_CAPACITY,
     ) -> Machine:
         """Async-native counterpart of the ``Machine(proc_mesh=...)`` constructor.
 
@@ -215,6 +238,7 @@ class Machine(ExecutionTarget):
         machine = cls(
             proc_mesh=proc_mesh,
             _record_init=False,
+            task_pool_capacity=task_pool_capacity,
         )
         await machine._arecord_init()
         return machine
@@ -226,6 +250,7 @@ class Machine(ExecutionTarget):
         *,
         mesh_name: str | None = None,
         metadata_actor_name: str | None = None,
+        task_pool_capacity: int = DEFAULT_TASK_POOL_CAPACITY,
     ) -> Machine:
         """Async-native counterpart of :meth:`from_handle`.
 
@@ -235,11 +260,13 @@ class Machine(ExecutionTarget):
         """
         from agentbox.actors.connector import connect as _connect
 
+        _check_task_pool_capacity(task_pool_capacity)
         result = _connect(handle, mesh_name=mesh_name)
         machine = cls(
             proc_mesh=result.proc_mesh,
             _record_init=False,
             _metadata_actor_name=metadata_actor_name,
+            task_pool_capacity=task_pool_capacity,
         )
         machine._owns_proc_mesh = True
         machine._owned_host_mesh = result.host_mesh
@@ -257,6 +284,11 @@ class Machine(ExecutionTarget):
     def proc_mesh(self) -> ProcMesh:
         """The underlying Monarch :class:`ProcMesh`."""
         return self._proc_mesh
+
+    @property
+    def task_pool_capacity(self) -> int:
+        """Maximum number of commands this machine executes at once."""
+        return self._task_pool_capacity
 
     @property
     def resource_handle_id(self) -> str | None:
@@ -301,7 +333,7 @@ class Machine(ExecutionTarget):
 
                 self._task_pool = _TaskPool(
                     self._proc_mesh,
-                    capacity=_DEFAULT_TASK_POOL_SIZE,
+                    capacity=self._task_pool_capacity,
                     handlers=default_task_handlers.snapshot(),
                 )
             return self._task_pool
