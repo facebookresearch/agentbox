@@ -5,8 +5,9 @@
 > change without notice.
 
 AgentBox is a distributed container orchestrator for AI agents. It is built for
-researchers studying multi-agent systems on high-performance computing (HPC)
-clusters without requiring root access. It was originally built at Meta FAIR to [study research agents](https://arxiv.org/abs/2603.26499) and has since
+researchers studying multi-agent systems on (GPU-enabled) high-performance computing (HPC)
+clusters without requiring `root` access (while still allowing an emulated `fakeroot` mode).
+It was originally built at Meta FAIR to [study research agents](https://arxiv.org/abs/2603.26499) and has since
 been refactored and improved. AgentBox uses
 [Apptainer](https://apptainer.org/) to isolate agents from each other and from accessing privileged test sets. AgentBox leans on
 [Monarch](https://github.com/meta-pytorch/monarch) to coordinate agent containers.
