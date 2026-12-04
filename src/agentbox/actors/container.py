@@ -759,6 +759,8 @@ class Container(ExecutionTarget):
 
         # Lazily spawned actor on first start().
         self._actor_mesh: ActorMesh[_ContainerActor] | None = None
+        # Schema name of the container actor, for attributing Monarch faults.
+        self._actor_name: str | None = None
 
     @property
     def staging_dir(self) -> str:
@@ -789,6 +791,7 @@ class Container(ExecutionTarget):
 
             name = make_name("container", uuid.uuid4().hex[:8])
             self._actor_mesh = self._machine.proc_mesh.spawn(name, _ContainerActor)
+            self._actor_name = name
         return self._actor_mesh
 
     def start(self) -> None:
