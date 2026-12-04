@@ -25,7 +25,16 @@ import threading
 import time
 from contextlib import asynccontextmanager, contextmanager, ExitStack
 from time import monotonic as _monotonic
-from typing import Any, AsyncGenerator, Callable, cast, Generator, TYPE_CHECKING
+from typing import (
+    Any,
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    cast,
+    Generator,
+    Protocol,
+    TYPE_CHECKING,
+)
 
 from agentbox.actors.machine import (
     _check_task_pool_capacity,
@@ -52,7 +61,15 @@ from agentbox.actors.resource_managers import (
     SlurmResourceManager,
     wait_for_pool,
 )
-from monarch.actor import ActorError, enable_transport, ProcMesh, this_host
+from monarch.actor import (
+    ActorError,
+    ClientHooks,
+    enable_transport,
+    MeshFailure,
+    ProcMesh,
+    this_host,
+    UndeliverableMessageEnvelope,
+)
 
 
 if TYPE_CHECKING:
@@ -96,30 +113,96 @@ def _unwrap_pool_exhausted_error(
 class UnhandledProcMeshFault(RuntimeError):
     """Raised by the client fault hook for a genuinely unexpected proc-mesh fault.
 
-    Monarch treats a raising hook as unhandled and tears the client down (see
-    ``supervision.py``). Raising a named exception that carries the failure
-    ``report`` makes that teardown debuggable rather than opaque. The hook also
-    logs the fault in full before raising.
+    When ``ClientHooks.__supervise__`` raises, Monarch stops the client and
+    interrupts the main thread. Raising a named exception that carries the
+    failure ``report`` makes that teardown debuggable rather than opaque. The
+    hook also logs the fault in full before raising.
     """
+
+
+def _is_hook_override(method: object) -> bool:
+    """Whether *method* is a real override rather than a ``ClientHooks`` stub.
+
+    Monarch marks the documentation-only defaults on ``ClientHooks`` with
+    ``_monarch_doc_stub``; anything else counts as an override.
+    """
+    return method is not None and not getattr(method, "_monarch_doc_stub", False)
+
+
+# A client-hook verdict: True when handled; may be awaitable (async hooks).
+_Verdict = bool | Awaitable[bool]
+
+
+class _ClientHooksAccessor(Protocol):
+    """Gets and sets the process's client hooks (Monarch's, or a test fake)."""
+
+    def get_client_hooks(self) -> ClientHooks | None: ...
+
+    def set_client_hooks(self, hooks: ClientHooks | None) -> None: ...
+
+
+class _MonarchClientHooks:
+    """Get and set this process's Monarch client hooks.
+
+    Monarch has ``set_client_hooks`` but no public getter, so the getter reads
+    the root client's class attribute. Tests substitute a fake.
+    """
+
+    def get_client_hooks(self) -> ClientHooks | None:
+        from monarch._src.actor.actor_mesh import RootClientActor
+
+        try:
+            return RootClientActor._hooks
+        except AttributeError:
+            logger.warning(
+                "Cannot read Monarch's installed client hooks "
+                "(RootClientActor._hooks); hooks installed before AgentBox's "
+                "won't receive faults while an AgentBoxManager is alive"
+            )
+            return None
+
+    def set_client_hooks(self, hooks: ClientHooks | None) -> None:
+        from monarch.actor import set_client_hooks
+
+        set_client_hooks(hooks)
+
+
+_MONARCH_CLIENT_HOOKS = _MonarchClientHooks()
+
+
+def _monarch_client_hooks() -> _ClientHooksAccessor:
+    """The client-hooks accessor managers register with (patched in tests)."""
+    return _MONARCH_CLIENT_HOOKS
 
 
 class _FaultHookDispatcher:
-    """Route Monarch's process-wide fault callback to the owning manager.
+    """Route Monarch client faults to the owning AgentBox manager.
 
-    Monarch exposes one process-global hook, while AgentBox may keep multiple
-    managers alive for independent pools. The dispatcher tracks those managers,
-    routes scoped or registered meshes to their owner, and prevents ambiguous or
-    late faults from mutating an unrelated pool.
+    Monarch gives each process one set of client hooks, while AgentBox may keep
+    multiple managers alive for independent pools. The dispatcher tracks those
+    managers, routes scoped or registered meshes to their owner, and prevents
+    ambiguous or late faults from mutating an unrelated pool. Faults that no
+    live manager owns go to the client hooks that were installed before
+    AgentBox's (for example, a host application's).
     """
 
-    def __init__(self, previous_hook: object) -> None:
-        """Create a dispatcher that can delegate fatal foreign faults.
+    def __init__(
+        self,
+        previous_hooks: ClientHooks | None,
+        client_hooks: _ClientHooksAccessor | None = None,
+    ) -> None:
+        """Create a dispatcher that can delegate foreign faults.
 
         Args:
-            previous_hook: Monarch fault hook installed before this dispatcher.
-                Callable hooks receive faults that no live AgentBox manager owns.
+            previous_hooks: ``ClientHooks`` installed before this dispatcher, or
+                ``None`` for Monarch's defaults. Their ``__supervise__``
+                receives faults that no live AgentBox manager owns.
+            client_hooks: Accessor for the process's client hooks that this
+                dispatcher's hooks are installed through.
         """
-        self.previous_hook = previous_hook
+        self.client_hooks = client_hooks
+        self.previous_hooks = previous_hooks
+        self.installed_hooks: ClientHooks | None = None
         self._managers: list[AgentBoxManager] = []
         self._lock = threading.Lock()
 
@@ -137,15 +220,30 @@ class _FaultHookDispatcher:
             ]
             return not self._managers
 
-    def __call__(self, failure: object) -> None:
-        """Classify and deliver a Monarch fault without crossing pool ownership."""
+    def _delegate(self, failure: MeshFailure) -> _Verdict:
+        """Offer *failure* to the previous hooks; ``False`` if they decline.
+
+        A ``False`` verdict makes Monarch's client fall through to
+        ``monarch.actor.unhandled_fault_hook`` (by default: report and exit).
+        """
+        if self.previous_hooks is None:
+            return False
+        supervise: Callable[[MeshFailure], _Verdict] = self.previous_hooks.__supervise__
+        if not _is_hook_override(supervise):
+            return False
+        return supervise(failure)
+
+    def supervise(self, failure: MeshFailure) -> _Verdict:
+        """Classify and deliver a client fault without crossing pool ownership.
+
+        Returns True when AgentBox handled (or deliberately dropped) the fault,
+        otherwise the verdict of the previous hooks.
+        """
         with self._lock:
             managers = list(self._managers)
 
         if not managers:
-            if callable(self.previous_hook):
-                self.previous_hook(failure)
-            return
+            return self._delegate(failure)
 
         mesh_name = getattr(failure, "mesh_name", None)
         if mesh_name:
@@ -154,13 +252,13 @@ class _FaultHookDispatcher:
             for manager in managers:
                 if manager._owns_fault(mesh_name):
                     manager._client_fault_hook(failure)
-                    return
+                    return True
 
         # A scoped fault whose owner is gone is a late teardown notification.
         # Never send it to another pool merely because that pool is still live.
         if fault_scope(mesh_name) is not None:
             logger.warning("Dropping fault for an inactive manager: %r", mesh_name)
-            return
+            return True
 
         # Undeliverable-message and Monarch-internal faults name no AgentBox
         # mesh, and unscoped auxiliary actors (shells, PTYs, file transfer,
@@ -174,75 +272,78 @@ class _FaultHookDispatcher:
             or (parsed is not None and parsed.mesh_type is MeshType.AUXILIARY)
         ):
             managers[-1]._client_fault_hook(failure)
-            return
+            return True
 
-        if callable(self.previous_hook):
-            self.previous_hook(failure)
-            return
-        raise UnhandledProcMeshFault(
-            f"unhandled proc-mesh fault with no identifiable manager: {mesh_name!r}"
-        )
+        return self._delegate(failure)
+
+
+def _make_client_hooks(dispatcher: _FaultHookDispatcher) -> ClientHooks:
+    """Build the ``ClientHooks`` AgentBox installs for *dispatcher*.
+
+    ``__supervise__`` goes through the dispatcher. Delivery failures go to
+    whichever delivery hook the previous hooks override, looked up per call with
+    Monarch's own selection, so installing AgentBox's hooks does not silently
+    disable a host application's; ``False`` keeps Monarch's default.
+    """
+    from monarch._src.actor.actor_mesh import _delivery_failure_hook
+
+    class _AgentBoxClientHooks(ClientHooks):
+        def __supervise__(self, failure: MeshFailure) -> _Verdict:
+            return dispatcher.supervise(failure)
+
+        def _handle_delivery_failure_event(
+            self, message: UndeliverableMessageEnvelope
+        ) -> _Verdict:
+            previous = dispatcher.previous_hooks
+            hook = _delivery_failure_hook(previous, message) if previous else None
+            # Monarch types hooks as returning Any; they return a verdict.
+            return cast(_Verdict, hook(message)) if hook is not None else False
+
+    return _AgentBoxClientHooks()
 
 
 _fault_hook_lock = threading.Lock()
-_fault_hook_dispatchers: list[tuple[Any, _FaultHookDispatcher]] = []
+_fault_hook_dispatchers: list[_FaultHookDispatcher] = []
 
 
 @contextmanager
 def _registered_fault_hook(
-    actor_module: Any, manager: AgentBoxManager
+    client_hooks: _ClientHooksAccessor, manager: AgentBoxManager
 ) -> Generator[None, None, None]:
-    """Register *manager* with one process-wide Monarch fault dispatcher."""
-    dispatcher: _FaultHookDispatcher | None = None
-    registered = False
-    with _fault_hook_lock:
-        for candidate_module, candidate_dispatcher in _fault_hook_dispatchers:
-            if candidate_module is actor_module:
-                dispatcher = candidate_dispatcher
-                break
+    """Register *manager* with the process's AgentBox client hooks.
 
+    The first live manager installs AgentBox's ``ClientHooks`` (wrapping any
+    hooks already installed); the last one to shut down restores them, unless
+    someone else replaced AgentBox's hooks in the meantime, in which case their
+    hooks are left alone.
+    """
+    with _fault_hook_lock:
+        dispatcher = next(
+            (d for d in _fault_hook_dispatchers if d.client_hooks is client_hooks),
+            None,
+        )
         if dispatcher is None:
             dispatcher = _FaultHookDispatcher(
-                getattr(actor_module, "unhandled_fault_hook", None)
+                client_hooks.get_client_hooks(), client_hooks
             )
-            dispatcher.add(manager)
-            try:
-                actor_module.unhandled_fault_hook = dispatcher
-            except (AttributeError, TypeError):
-                logger.debug(
-                    "monarch.actor.unhandled_fault_hook not settable; "
-                    "skipping client fault hook"
-                )
-            else:
-                _fault_hook_dispatchers.append((actor_module, dispatcher))
-                registered = True
-        else:
-            dispatcher.add(manager)
-            registered = True
+            dispatcher.installed_hooks = _make_client_hooks(dispatcher)
+            client_hooks.set_client_hooks(dispatcher.installed_hooks)
+            _fault_hook_dispatchers.append(dispatcher)
+        dispatcher.add(manager)
 
     try:
         yield
     finally:
-        if registered:
-            assert dispatcher is not None
-            active_dispatcher = dispatcher
-            with _fault_hook_lock:
-                if active_dispatcher.remove(manager):
-                    try:
-                        if (
-                            getattr(actor_module, "unhandled_fault_hook", None)
-                            is active_dispatcher
-                        ):
-                            actor_module.unhandled_fault_hook = (
-                                active_dispatcher.previous_hook
-                            )
-                    except (AttributeError, TypeError):
-                        pass
-                    _fault_hook_dispatchers[:] = [
-                        entry
-                        for entry in _fault_hook_dispatchers
-                        if entry[1] is not active_dispatcher
-                    ]
+        with _fault_hook_lock:
+            if dispatcher.remove(manager):
+                if client_hooks.get_client_hooks() is dispatcher.installed_hooks:
+                    client_hooks.set_client_hooks(dispatcher.previous_hooks)
+                else:
+                    logger.warning(
+                        "Client hooks were replaced after AgentBox installed its "
+                        "own; leaving the current hooks"
+                    )
+                _fault_hook_dispatchers.remove(dispatcher)
 
 
 class AgentBoxManager:
@@ -301,14 +402,12 @@ class AgentBoxManager:
         ensure_monarch_reaper()
         track_monarch_descendants()
 
-        import monarch.actor as _monarch_actor
-
-        # Keep this manager registered with the process-wide client fault
-        # dispatcher for its full lifetime. The first live manager installs the
-        # dispatcher and the last one to shut down restores Monarch's prior hook.
+        # Keep this manager registered with the process's AgentBox client hooks
+        # for its full lifetime. The first live manager installs them and the
+        # last one to shut down restores the hooks that were there before.
         self._fault_hook_stack = ExitStack()
         self._fault_hook_stack.enter_context(
-            _registered_fault_hook(_monarch_actor, self)
+            _registered_fault_hook(_monarch_client_hooks(), self)
         )
 
         self._shutdown_done = False
