@@ -409,3 +409,10 @@ def test_connect_interrupted_during_backoff_releases() -> None:
     ):
         manager._connect_machine(_handle(), "w")
     manager._manager.release.choose.assert_called_once_with("handle-1")
+
+
+def test_connect_passes_task_pool_capacity() -> None:
+    manager = _manager()
+    with patch("agentbox.actors.manager.Machine.from_handle") as from_handle:
+        manager._connect_machine(_handle(), "w", 48)
+    assert from_handle.call_args.kwargs["task_pool_capacity"] == 48
