@@ -26,6 +26,6 @@ passes `META_API_KEY` to the `muse exec` process inside the container.
 | [`codex_container.py`](../examples/harnesses/codex_container.py) | Apptainer, `OPENAI_API_KEY` for `--prompt` | OpenAI's Codex CLI |
 | [`muse_container.py`](../examples/harnesses/muse_container.py) | Apptainer, `META_API_KEY` for `--prompt` | Meta's [Muse Code](https://dev.meta.ai/) |
 
-[`examples/ci`](../examples/ci) holds the container smoke tests that CI runs
+[`ci`](../ci) holds the container smoke tests that CI runs
 against a cached SIF; pass `--local` to run them against
 `docker://python:3.12-slim`.

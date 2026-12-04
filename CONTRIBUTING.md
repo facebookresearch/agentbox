@@ -41,7 +41,7 @@ ruff check --fix .
 ```
 
 Container smoke tests need Apptainer and run in CI; locally use
-`python examples/ci/ci_basic_smoketest.py --local`.
+`python ci/ci_basic_smoketest.py --local`.
 
 ## Contributor License Agreement ("CLA")
 
