@@ -24,17 +24,10 @@ Exercises the core workflow against the CI-built SIF:
 """
 
 import os
-import sys
 import tempfile
 
+from _common import resolve_image, run_smoketest
 from agentbox import AgentBoxManager, ApptainerOptions, Container
-
-
-if not __package__:
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
-    __package__ = "examples.ci"
-
-from ._common import resolve_image, run_smoketest
 
 
 def main(local: bool = False) -> None:

@@ -27,18 +27,11 @@ import hashlib
 import os
 import random
 import string
-import sys
 import tempfile
 from dataclasses import dataclass
 
+from _common import resolve_image, run_smoketest
 from agentbox import AgentBoxManager, ApptainerOptions, Container
-
-
-if not __package__:
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
-    __package__ = "examples.ci"
-
-from ._common import resolve_image, run_smoketest
 
 
 DETERMINISTIC_SEED = 42

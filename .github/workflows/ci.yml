@@ -73,7 +73,7 @@ jobs:
         uses: ./.github/actions/build_sif
 
       - name: Basic smoke test
-        run: python examples/ci/ci_basic_smoketest.py
+        run: python ci/ci_basic_smoketest.py
 
       - name: Fuzz smoke test
-        run: python examples/ci/ci_fuzz_smoketest.py
+        run: python ci/ci_fuzz_smoketest.py
