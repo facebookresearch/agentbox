@@ -21,7 +21,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from agentbox.actors.machine import Machine
+from agentbox.actors.machine import DEFAULT_TASK_POOL_CAPACITY, Machine
 
 
 class TestMachine:
@@ -254,13 +254,27 @@ class TestMachineConvenienceMethods:
         with pytest.raises(TypeError, match="task_pool_size"):
             Machine(proc_mesh=MagicMock(), task_pool_size=1)  # type: ignore[call-arg]
 
-    def test_internal_task_pool_uses_fixed_defaults(self):
+    def test_internal_task_pool_uses_defaults(self):
         machine = Machine(proc_mesh=MagicMock())
         with patch("agentbox.tasks.pool._TaskPool") as constructor:
             machine._ensure_task_pool()
 
+        assert machine.task_pool_capacity == DEFAULT_TASK_POOL_CAPACITY == 16
         assert constructor.call_args.kwargs["capacity"] == 16
         assert set(constructor.call_args.kwargs["handlers"]) == {"subprocess"}
+
+    def test_task_pool_capacity_is_passed_to_the_pool(self):
+        machine = Machine(proc_mesh=MagicMock(), task_pool_capacity=64)
+        with patch("agentbox.tasks.pool._TaskPool") as constructor:
+            machine._ensure_task_pool()
+
+        assert machine.task_pool_capacity == 64
+        assert constructor.call_args.kwargs["capacity"] == 64
+
+    @pytest.mark.parametrize("capacity", [0, True, "8"])
+    def test_task_pool_capacity_must_be_positive_int(self, capacity: Any):
+        with pytest.raises(ValueError, match="task_pool_capacity"):
+            Machine(proc_mesh=MagicMock(), task_pool_capacity=capacity)
 
     def test_task_pool_initialized_once_under_concurrent_first_use(self):
         machine = Machine(proc_mesh=MagicMock())
