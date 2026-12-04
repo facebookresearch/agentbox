@@ -190,6 +190,25 @@ def is_internal_droppable(mesh_name: Optional[str]) -> bool:
     return mesh_name is not None and mesh_name.startswith(INTERNAL_DROP_PREFIXES)
 
 
+def failure_mesh_name(failure: object) -> Optional[str]:
+    """Return the mesh name a Monarch ``MeshFailure`` (or a bare name) refers to."""
+    if isinstance(failure, str):
+        return failure
+    name = getattr(failure, "mesh_name", None)
+    return name if isinstance(name, str) else None
+
+
+def is_agentbox_failure(failure: object) -> bool:
+    """Whether a Monarch failure concerns AgentBox rather than the application.
+
+    True for any ``agentbox_``-named mesh and for the Monarch-internal meshes in
+    :data:`INTERNAL_DROP_PREFIXES`, which only fail as a co-symptom of a worker
+    proc or host dying. *failure* is a ``MeshFailure`` or a mesh name.
+    """
+    name = failure_mesh_name(failure)
+    return parse_name(name) is not None or is_internal_droppable(name)
+
+
 @dataclass
 class MeshRecord:
     """A mesh the controller created, with its classification metadata + lifecycle."""

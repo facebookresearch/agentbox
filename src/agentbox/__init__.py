@@ -27,6 +27,7 @@ from agentbox.actors import (
     Container,
     ExecutionTarget,
     HealthCheckResult,
+    is_agentbox_failure,
     LocalResourceManager,
     Machine,
     PoolExhaustedError,
@@ -92,5 +93,6 @@ __all__ = [
     "TimeoutExpired",
     "WorkerConnectionError",
     "await_for_pool",
+    "is_agentbox_failure",
     "wait_for_pool",
 ]

@@ -114,6 +114,12 @@ def test_log_forwarder_internal_fault_is_dropped():
     mgr._client_fault_hook(_failure("log_forwarder-r4u2gLYUUeW"))
 
 
+def test_log_level_setter_internal_fault_is_dropped():
+    # Monarch's log-level setter on an attached host fails when that host dies.
+    mgr = _make_manager()
+    mgr._client_fault_hook(_failure("log_level-yzL3wAGCNUc"))
+
+
 def test_worker_fault_reports_handle_and_drops():
     mgr = _make_manager()
     worker_name = make_name("worker", "h7")

@@ -345,6 +345,8 @@ class _TaskPool:
         )
         response_port, self._responses = Channel[_TaskPoolEvent].open()
         name = make_name("taskpool", uuid.uuid4().hex[:8])
+        # Schema name of the pool actor, so an owner can attribute its faults.
+        self._actor_name = name
         self._actor_mesh: ActorMesh[_TaskPoolActor] = proc_mesh.spawn(
             name,
             _TaskPoolActor,

@@ -29,6 +29,7 @@ from agentbox.actors.container import (
 )
 from agentbox.actors.machine import Machine
 from agentbox.actors.manager import AgentBoxManager
+from agentbox.actors.mesh_schema import is_agentbox_failure
 from agentbox.actors.resource_managers import (
     await_for_pool,
     HealthCheckResult,
@@ -66,5 +67,6 @@ __all__ = [
     "WorkerConnectionError",
     "await_for_pool",
     "connect",
+    "is_agentbox_failure",
     "wait_for_pool",
 ]
