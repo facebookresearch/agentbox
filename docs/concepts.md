@@ -103,6 +103,19 @@ Every blocking operation has an async counterpart (`run`/`arun`,
 `acquire_machine`/`aacquire_machine`, `start`/`astart`, ...). Use the async
 forms inside an event loop; sync calls block on Monarch futures.
 
+## Faults without a manager
+
+Without an `AgentBoxManager` (e.g. Machines built on proc meshes passed to an
+actor), the application contains worker faults itself; otherwise Monarch's
+default exits the process when a worker dies. In the actor that built the
+Machines, return `True` from `__supervise__` for failures that
+`machine.owns_failure(failure)` matches (and stop using that Machine), and for
+other AgentBox meshes (`is_agentbox_failure(failure)`). The process that owns
+the proc meshes can contain their failures, including Monarch's `log_level-*`
+actor on attached hosts, with Monarch client hooks that return
+`is_agentbox_failure(failure)`. Name procs spawned for AgentBox with an
+`agentbox_` prefix so they match.
+
 ## Security
 AgentBox is a distributed container orchestrator, meaning it inherits the security
 of the underlying sandboxing/containerization abstraction.

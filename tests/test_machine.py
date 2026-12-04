@@ -358,3 +358,82 @@ class TestMachineConvenienceMethods:
         assert machine.proc_mesh is mock_proc_mesh
         assert machine.resource_handle_id == "test-1"
         assert machine.hostname() == "node-1"
+
+
+def _mesh_failure(mesh_name: str | None) -> MagicMock:
+    failure = MagicMock()
+    failure.mesh_name = mesh_name
+    return failure
+
+
+class TestMachineOwnsFailure:
+    """owns_failure() attributes Monarch faults for non-manager owners."""
+
+    def test_metadata_actor_failure_matches(self):
+        proc_mesh = MagicMock()
+        machine = Machine(proc_mesh=proc_mesh)
+        name = proc_mesh.spawn.call_args.args[0]
+        assert name.startswith("agentbox_machineinit_")
+
+        # Monarch appends a random suffix to the actor name.
+        assert machine.owns_failure(_mesh_failure(f"{name}-dPyu5BAY5hc"))
+        assert machine.owns_failure(f"{name}-dPyu5BAY5hc")
+
+    def test_task_pool_failure_matches(self):
+        machine = Machine(proc_mesh=MagicMock())
+        task_pool = MagicMock()
+        task_pool._actor_name = "agentbox_taskpool_fe440cfd"
+        with patch("agentbox.tasks.pool._TaskPool", return_value=task_pool):
+            machine._ensure_task_pool()
+
+        assert machine.owns_failure(_mesh_failure("agentbox_taskpool_fe440cfd-td541"))
+
+    def test_running_container_failure_matches(self):
+        machine = Machine(proc_mesh=MagicMock())
+        container = MagicMock()
+        container._actor_name = "agentbox_container_1ec2fa22"
+        machine._containers.add(container)
+
+        assert machine.owns_failure(_mesh_failure("agentbox_container_1ec2fa22-nR1X"))
+        machine._containers.discard(container)
+        assert not machine.owns_failure(
+            _mesh_failure("agentbox_container_1ec2fa22-nR1X")
+        )
+
+    def test_other_meshes_do_not_match(self):
+        first = Machine(proc_mesh=MagicMock())
+        second_mesh = MagicMock()
+        Machine(proc_mesh=second_mesh)
+        other_name = second_mesh.spawn.call_args.args[0]
+
+        assert not first.owns_failure(_mesh_failure(f"{other_name}-sfx"))
+        assert not first.owns_failure(_mesh_failure("log_level-yzL3wAGCNUc"))
+        assert not first.owns_failure(_mesh_failure(None))
+        assert not first.owns_failure(_mesh_failure("<none>"))
+
+    def test_failure_still_matches_after_release(self):
+        proc_mesh = MagicMock()
+        machine = Machine(proc_mesh=proc_mesh)
+        name = proc_mesh.spawn.call_args.args[0]
+        machine.release()
+
+        # Late teardown faults still identify the Machine.
+        assert machine.owns_failure(_mesh_failure(f"{name}-sfx"))
+
+
+@pytest.mark.parametrize(
+    "mesh_name, expected",
+    [
+        ("agentbox_container_1ec2fa22-nR1X6WePpcZ", True),
+        ("agentbox_worker_mgr0123456789abcdef__h1-sfx", True),
+        ("log_level-yzL3wAGCNUc", True),
+        ("log_forwarder-r4u2gLYUUeW", True),
+        ("trainer-abc", False),
+        ("<none>", False),
+        (None, False),
+    ],
+)
+def test_is_agentbox_failure(mesh_name, expected):
+    from agentbox import is_agentbox_failure
+
+    assert is_agentbox_failure(_mesh_failure(mesh_name)) is expected

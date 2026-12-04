@@ -42,7 +42,7 @@ import uuid
 from typing import Any, TYPE_CHECKING
 
 import cloudpickle
-from agentbox.actors.mesh_schema import make_name
+from agentbox.actors.mesh_schema import base_name, failure_mesh_name, make_name
 from agentbox.actors.target import ExecutionTarget
 from agentbox.remote.file_transfer import (
     _acopy_file,
@@ -175,6 +175,9 @@ class Machine(ExecutionTarget):
         self._owned_host_mesh: object | None = None
         # Running containers on this host; release() stops any left running.
         self._containers: set[Container] = set()
+        # Schema names of the long-lived actors this Machine spawned (metadata
+        # actor, task pool). Kept after release so late faults still match.
+        self._actor_names: set[str] = set()
 
         # Probe the worker eagerly so an unreachable mesh fails at construction.
         if _record_init:
@@ -285,6 +288,33 @@ class Machine(ExecutionTarget):
         """The underlying Monarch :class:`ProcMesh`."""
         return self._proc_mesh
 
+    def owns_failure(self, failure: object) -> bool:
+        """Whether a Monarch mesh failure concerns this Machine.
+
+        For code that holds Machines on proc meshes it doesn't own through an
+        :class:`AgentBoxManager` (for example, an actor whose controller passed
+        it a ``ProcMesh``): such an owner receives the faults of the actors this
+        Machine spawns in its own ``__supervise__``. When the worker host dies,
+        the Machine's metadata actor, its task pool, and any running container
+        fail together, and each of those failures matches here.
+
+        Args:
+            failure: A Monarch ``MeshFailure`` or a mesh name.
+
+        Returns:
+            True if the failed mesh is this Machine's metadata actor, its task
+            pool, or the actor of a container running on it.
+        """
+        name = failure_mesh_name(failure)
+        if not name:
+            return False
+        base = base_name(name)
+        if base in self._actor_names:
+            return True
+        return any(
+            container._actor_name == base for container in list(self._containers)
+        )
+
     @property
     def task_pool_capacity(self) -> int:
         """Maximum number of commands this machine executes at once."""
@@ -305,6 +335,7 @@ class Machine(ExecutionTarget):
                     "machineinit", uuid.uuid4().hex[:8]
                 )
                 self._actor_mesh = self._proc_mesh.spawn(name, _MachineActor)
+                self._actor_names.add(name)
             return self._actor_mesh
 
     @property
@@ -336,6 +367,7 @@ class Machine(ExecutionTarget):
                     capacity=self._task_pool_capacity,
                     handlers=default_task_handlers.snapshot(),
                 )
+                self._actor_names.add(self._task_pool._actor_name)
             return self._task_pool
 
     def _ensure_transfer(self) -> tuple[TransferEndpoints, TransferEndpoints]:
