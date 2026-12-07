@@ -21,7 +21,7 @@ cd "$(dirname "$0")/.."
 
 # Example directories are on the path so scripts can import their sibling
 # helpers.
-MYPYPATH="src:examples:examples/harnesses:ci" mypy \
+MYPYPATH="src:.:examples:examples/harnesses:ci" mypy \
   src/agentbox \
   examples/container_demo.py \
   examples/machine_demo.py \
@@ -33,4 +33,5 @@ MYPYPATH="src:examples:examples/harnesses:ci" mypy \
   examples/harnesses/codex_container.py \
   examples/harnesses/host_llm_bridge.py \
   examples/harnesses/muse_container.py \
+  rl/common/build_images.py \
   tests/typecheck/target.py
