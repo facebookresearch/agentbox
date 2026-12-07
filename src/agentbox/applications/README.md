@@ -12,3 +12,4 @@ of AgentBox's core:
 | Application | What it does |
 |---|---|
 | [`container_pool`](container_pool/) | Leases containers to any process over a REST API (e.g. RL rollout workers) |
+| [`private_network`](private_network/) | Gives containers their own network namespace, with internet access through a per-host proxy |
