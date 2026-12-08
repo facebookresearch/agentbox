@@ -28,6 +28,7 @@ MYPYPATH="src:examples:examples/harnesses:ci" mypy \
   examples/tty_terminal.py \
   ci/ci_basic_smoketest.py \
   ci/ci_fuzz_smoketest.py \
+  ci/ci_container_pool_smoketest.py \
   examples/harnesses/claude_container.py \
   examples/harnesses/codex_container.py \
   examples/harnesses/host_llm_bridge.py \
