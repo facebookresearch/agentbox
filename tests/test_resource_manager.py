@@ -77,6 +77,7 @@ def _make_manager(
     mgr._slot_to_task_id = {}
     mgr._slot_to_port = {}
     mgr._mesh_name_to_slot = {}
+    mgr._retired_mesh_names = set()
     mgr._slot_to_monitor_mesh = {}
     mgr._port_server = MagicMock()
 
@@ -617,6 +618,30 @@ class TestSupervision:
 
         assert result is True
         assert slot_key not in mgr._available
+
+    def test_supervise_drops_monarch_internal_mesh(self):
+        # Monarch's log-level setter on a heartbeat host fails when the worker
+        # dies; the coordinator must survive it.
+        mgr, _ = _make_manager(["node-001"])
+
+        result = mgr.__supervise__(FakeMeshFailure("log_level-EvSpwSDH8tG"))
+
+        assert result is True
+        assert len(mgr._available) == 1  # the heartbeat failure evicts, not this
+
+    def test_supervise_drops_heartbeat_after_external_report(self):
+        # The client's fault hook can report a dead worker before the
+        # coordinator sees its own heartbeat fail; that later fault is handled.
+        mgr, _ = _make_manager(["node-001", "node-002"])
+        slot_key = mgr._available[0]
+        mesh_name = make_name("heartbeat", slot_key)
+        mgr._mesh_name_to_slot[mesh_name] = slot_key
+        run_endpoint(mgr, "report_failure", slot_key, "worker connection lost")
+
+        result = mgr.__supervise__(FakeMeshFailure(mesh_name + "-RaNd42"))
+
+        assert result is True
+        assert mesh_name not in mgr._mesh_name_to_slot
 
     def test_supervise_unknown_mesh_returns_false(self):
         mgr, _ = _make_manager(["node-001"])
