@@ -759,6 +759,22 @@ def test_worker_is_running_uses_custom_config() -> None:
     ]
 
 
+@pytest.mark.parametrize("started", [False, True])
+def test_container_is_running_does_not_spawn_after_stop(started: bool) -> None:
+    """A stopped or never-started container reports False without a new actor."""
+    from agentbox.actors.container import Container
+
+    machine = MagicMock()
+    container = Container(machine, image="t.sif", instance_name="inst")
+    if started:
+        container._actor_mesh = MagicMock()
+        container._running = True
+        container.stop()
+
+    assert container.is_running() is False
+    machine.proc_mesh.spawn.assert_not_called()
+
+
 def test_container_is_running_forwards_custom_config() -> None:
     from agentbox.actors.container import Container
 
@@ -854,13 +870,16 @@ class TestContainerStopCleanup:
     def lifecycle(self, request, tmp_path):
         from agentbox.actors.container import Container
 
+        machine = MagicMock()
         c = Container(
-            MagicMock(),
+            machine,
             image="t.sif",
             instance_name="inst",
             apptainer_config_path="/worker/apptainer.conf",
         )
         actor = MagicMock()
+        # A retry after the mesh was stopped respawns an actor on the machine.
+        machine.proc_mesh.spawn.return_value = actor
         c._actor_mesh = actor
         c._running = True
         c._staging_dir = str(tmp_path / "staging")
@@ -869,6 +888,7 @@ class TestContainerStopCleanup:
         if request.param == "astop":
             actor.stop_instance.choose = AsyncMock()
             actor.cleanup_staging_dir.choose = AsyncMock()
+            actor.stop = AsyncMock()
             stop_rpc = actor.stop_instance.choose
             cleanup_rpc = actor.cleanup_staging_dir.choose
         else:
@@ -899,11 +919,16 @@ class TestContainerStopCleanup:
         assert c._staging_dir == staging
         assert c._cwd_dir == cwd
         assert c._host_dir is not None
+        # The actor is kept so that the stop can be retried.
+        actor.stop.assert_not_called()
+        assert c._actor_mesh is actor
 
         stop_rpc.side_effect = None
         await stop()
 
         assert stop_rpc.call_count == 2
+        actor.stop.assert_called_once()
+        assert c._actor_mesh is None
         assert c._running is False
         assert c._staging_dir is None
         assert c._cwd_dir is None
@@ -930,6 +955,10 @@ class TestContainerStopCleanup:
         assert c._staging_dir is None
         assert c._cwd_dir is None
         assert c._host_dir is None
+        # The actor mesh is stopped once; the second stop is a no-op.
+        actor.stop.assert_called_once()
+        assert c._actor_mesh is None
+        c._machine.proc_mesh.spawn.assert_not_called()
 
     @pytest.mark.parametrize("failed_directory", ["staging", "cwd"])
     async def test_cleanup_rpc_failure_preserves_only_failed_directory(
@@ -953,19 +982,43 @@ class TestContainerStopCleanup:
         assert c._running is False
         assert c._staging_dir == (staging if failed_directory == "staging" else None)
         assert c._cwd_dir == (cwd if failed_directory == "cwd" else None)
+        # The instance is down, so the actor mesh is stopped despite the error.
+        actor.stop.assert_called_once()
+        assert c._actor_mesh is None
 
-        cleanup_rpc.side_effect = None
+        # The retry respawns a fresh actor for the remaining cleanup, then stops it.
+        respawned = MagicMock()
+        if isinstance(actor.stop, AsyncMock):
+            respawned.cleanup_staging_dir.choose = AsyncMock()
+            respawned.stop = AsyncMock()
+        c._machine.proc_mesh.spawn.return_value = respawned
         await stop()
+
+        c._machine.proc_mesh.spawn.assert_called_once()
+        respawned.cleanup_staging_dir.choose.assert_called_once_with(
+            staging if failed_directory == "staging" else cwd
+        )
+        respawned.stop.assert_called_once()
+        actor.stop.assert_called_once()
+        assert c._actor_mesh is None
 
         actor.stop_instance.choose.assert_called_once_with(
             "inst", "/worker/apptainer.conf"
         )
-        assert actor.cleanup_staging_dir.choose.call_count == 4
-        actor.cleanup_staging_dir.choose.assert_called_with(
-            staging if failed_directory == "staging" else cwd
-        )
+        assert actor.cleanup_staging_dir.choose.call_count == 3
         assert c._staging_dir is None
         assert c._cwd_dir is None
+
+    async def test_never_started_container_spawns_nothing(self, lifecycle):
+        c, actor, stop, _, _ = lifecycle
+        c._actor_mesh = None
+        c._running = False
+        c._staging_dir = c._cwd_dir = c._host_dir = None
+
+        await stop()
+
+        c._machine.proc_mesh.spawn.assert_not_called()
+        actor.stop.assert_not_called()
 
 
 def test_userns_is_passed_to_start_and_exec() -> None:
