@@ -77,3 +77,6 @@ jobs:
 
       - name: Fuzz smoke test
         run: python ci/ci_fuzz_smoketest.py
+
+      - name: Container service smoke test
+        run: python ci/ci_service_smoketest.py

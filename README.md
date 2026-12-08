@@ -74,6 +74,7 @@ manager.wait_for_workers(min_available=16)
 - [Installation](docs/installation.md)
 - [Core concepts](docs/concepts.md)
 - [Containers](docs/containers.md)
+- [Container service](docs/service.md)
 - [API map](docs/api.md)
 - [Examples](docs/examples.md)
 
