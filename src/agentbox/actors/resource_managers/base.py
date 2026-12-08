@@ -37,7 +37,12 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable
 
-from agentbox.actors.mesh_schema import base_name, make_name, make_scoped_name
+from agentbox.actors.mesh_schema import (
+    base_name,
+    is_internal_droppable,
+    make_name,
+    make_scoped_name,
+)
 from monarch.actor import Actor, endpoint
 
 
@@ -163,6 +168,10 @@ class ResourceManager(Actor):
         # their IDs while backend teardown is pending.
         self._failed_slots: set[str] = set()
         self._mesh_name_to_slot: dict[str, str] = {}
+        # Heartbeat meshes whose slot was already evicted or stopped. Their own
+        # failure can still arrive afterwards (e.g. after an external failure
+        # report for the same worker) and must not fail this actor.
+        self._retired_mesh_names: set[str] = set()
         self._slot_to_monitor_mesh: dict[str, Any] = {}
 
     # Endpoint methods (common logic)
@@ -325,22 +334,39 @@ class ResourceManager(Actor):
         """Handle Monarch supervision events when a worker proc-mesh dies.
 
         Returns ``True`` if the failure is handled (belongs to a registered
-        worker); ``False`` to propagate it up the tree.
+        worker, or is a Monarch-internal mesh that only fails alongside one);
+        ``False`` to propagate it up the tree.
         """
+        # Attaching a worker for its heartbeat also gives this actor Monarch's
+        # internal meshes on that host (e.g. ``log_level-*``). They fail when
+        # the worker dies, together with the heartbeat handled below.
+        if is_internal_droppable(failure.mesh_name):
+            logger.debug("Dropping Monarch-internal fault for %s", failure.mesh_name)
+            return True
         # A fault's mesh_name is the actor name with a random suffix appended
         # (``<name>-<rand>``); strip it to match the registered mesh name.
         mesh_name = base_name(failure.mesh_name)
         slot_key = self._mesh_name_to_slot.get(mesh_name)
         if slot_key is None:
+            if mesh_name in self._retired_mesh_names:
+                logger.debug("Dropping fault of retired heartbeat %s", mesh_name)
+                return True
             return False
         logger.error(
             "Worker supervision failure for slot %s: %s", slot_key, failure.report()
         )
         self._evict_failed_worker(slot_key)
         self._slot_to_monitor_mesh.pop(slot_key, None)
-        self._mesh_name_to_slot.pop(mesh_name, None)
+        self._retire_monitor_names(slot_key)
         self._on_worker_failure(slot_key, failure)
         return True
+
+    def _retire_monitor_names(self, slot_key: str) -> None:
+        """Forget *slot_key*'s heartbeat meshes, remembering them as retired."""
+        stale = [k for k, v in self._mesh_name_to_slot.items() if v == slot_key]
+        for key in stale:
+            self._mesh_name_to_slot.pop(key, None)
+            self._retired_mesh_names.add(key)
 
     def _evict_failed_worker(self, slot_key: str) -> bool:
         """Remove *slot_key* from snapshots while backend teardown completes."""
@@ -389,17 +415,13 @@ class ResourceManager(Actor):
             for sk in slots:
                 self._evict_failed_worker(sk)
                 self._slot_to_monitor_mesh.pop(sk, None)
-                stale = [k for k, v in self._mesh_name_to_slot.items() if v == sk]
-                for k in stale:
-                    self._mesh_name_to_slot.pop(k, None)
+                self._retire_monitor_names(sk)
                 self._on_worker_failure_external(sk, reason)
             return
         # Otherwise treat as a slot_key directly.
         self._evict_failed_worker(slot_key)
         self._slot_to_monitor_mesh.pop(slot_key, None)
-        stale = [k for k, v in self._mesh_name_to_slot.items() if v == slot_key]
-        for k in stale:
-            self._mesh_name_to_slot.pop(k, None)
+        self._retire_monitor_names(slot_key)
         self._on_worker_failure_external(slot_key, reason)
 
     def _on_worker_failure_external(self, slot_key: str, reason: str) -> None:
@@ -454,13 +476,7 @@ class ResourceManager(Actor):
         resources: list[tuple[str, Any, Any]] = []
         for slot_key in slot_keys:
             proc_mesh = self._slot_to_monitor_mesh.pop(slot_key, None)
-            stale = [
-                key
-                for key, value in self._mesh_name_to_slot.items()
-                if value == slot_key
-            ]
-            for key in stale:
-                self._mesh_name_to_slot.pop(key, None)
+            self._retire_monitor_names(slot_key)
             if proc_mesh is None:
                 continue
             try:
