@@ -29,6 +29,7 @@ from pathlib import Path
 from agentbox import ApptainerOptions, Container, Machine
 from agentbox.applications.container_pool._service import ContainerPlan, ProvisionHooks
 from agentbox.applications.container_pool._types import ContainerSpec
+from agentbox.applications.package_cache import PackageCache
 from agentbox.applications.private_network import PrivateNetwork
 
 logger = logging.getLogger(__name__)
@@ -49,7 +50,10 @@ class StockContainerHooks(ProvisionHooks):
       container stops;
     * a private network whose only way out is a forward proxy on the host
       (:class:`~agentbox.applications.private_network.PrivateNetwork`, one per
-      host).
+      host);
+    * optionally, pip and uv pointed at a package cache on the host
+      (``package_cache``: :class:`~agentbox.applications.package_cache.PackageCache`,
+      one per host), so the host downloads each package once.
 
     Subclass it to change one piece, or subclass :class:`ProvisionHooks` for
     hooks of your own.
@@ -61,6 +65,9 @@ class StockContainerHooks(ProvisionHooks):
         overlay_root: Node-local directory for per-container writable overlays.
         private_network: Give each container its own network namespace.
         fakeroot: Run containers with ``--fakeroot``.
+        package_cache: Run a package cache on each host and point pip and uv
+            in its containers at it (the client's environment can override
+            those variables); needs ``agentbox[package-cache]`` on the hosts.
     """
 
     def __init__(
@@ -71,6 +78,7 @@ class StockContainerHooks(ProvisionHooks):
         overlay_root: str = "/tmp/agentbox-overlays",
         private_network: bool = True,
         fakeroot: bool = True,
+        package_cache: bool = False,
     ) -> None:
         if require_sif and not sif_dir:
             raise ValueError("require_sif needs sif_dir")
@@ -79,6 +87,8 @@ class StockContainerHooks(ProvisionHooks):
         self.overlay_root = overlay_root
         self.private_network = private_network
         self.fakeroot = fakeroot
+        self.package_cache = package_cache
+        self._cache: PackageCache | None = None
         self._arch = ""
         self._overlays = ""
         self._network: PrivateNetwork | None = None
@@ -105,8 +115,13 @@ class StockContainerHooks(ProvisionHooks):
         self._overlays = os.path.join(self.overlay_root, uuid.uuid4().hex[:12])
         try:
             await machine.arun(["mkdir", "-p", self._overlays], check=True)
+            if self.package_cache:
+                cache = PackageCache(machine)
+                await cache.__aenter__()
+                self._cache = cache
         except BaseException:
             # The pool doesn't tear down a host whose setup failed.
+            await _remove_tree(machine, self._overlays)
             if self._network is not None:
                 await self._network.__aexit__(None, None, None)
                 self._network = None
@@ -117,6 +132,8 @@ class StockContainerHooks(ProvisionHooks):
         overlay = os.path.join(self._overlays, uuid.uuid4().hex[:12])
         options = ApptainerOptions(fakeroot=self.fakeroot, overlay=[overlay])
         env = dict(spec.env)
+        if self._cache is not None:
+            env = self._cache.container_env(env)
         if self._network is not None:
             options = self._network.container_options(options)
             env = self._network.container_env(env)
@@ -164,6 +181,9 @@ class StockContainerHooks(ProvisionHooks):
             await _remove_tree(machine, overlay)
 
     async def teardown_host(self, machine: Machine) -> None:
+        cache, self._cache = self._cache, None
+        if cache is not None:
+            await cache.__aexit__(None, None, None)
         network, self._network = self._network, None
         if network is not None:
             await network.__aexit__(None, None, None)

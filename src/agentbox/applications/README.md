@@ -13,3 +13,4 @@ of AgentBox's core:
 |---|---|
 | [`container_pool`](container_pool/) | Leases containers to any process over a REST API (e.g. RL rollout workers) |
 | [`private_network`](private_network/) | Gives containers their own network namespace, with internet access through a per-host proxy |
+| [`package_cache`](package_cache/) | A pip and uv package cache on each host, so a host downloads each package once for all its containers |

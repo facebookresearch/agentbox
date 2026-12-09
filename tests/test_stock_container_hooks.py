@@ -154,6 +154,44 @@ async def test_task_workdir_wins_and_missing_sif(sifs: Path) -> None:
     assert pulled.image == "docker://other:1" and pulled.workdir == "/"
 
 
+class FakeCache:
+    instances: list[FakeCache] = []
+
+    def __init__(self, machine: Any) -> None:
+        self.started = self.closed = False
+        FakeCache.instances.append(self)
+
+    async def __aenter__(self) -> FakeCache:
+        self.started = True
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        self.closed = True
+
+    def container_env(self, env: dict[str, str] | None = None) -> dict[str, str]:
+        return {"PIP_INDEX_URL": "http://10.0.0.5:3141/index/", **(env or {})}
+
+
+async def test_package_cache(sifs: Path) -> None:
+    FakeCache.instances.clear()
+    hooks = StockContainerHooks(sif_dir=str(sifs), package_cache=True)
+    machine = FakeMachine()
+    with patch.object(_stock_hooks, "PackageCache", FakeCache):
+        await hooks.setup_host(machine)  # type: ignore[arg-type]
+        (cache,) = FakeCache.instances
+        assert cache.started
+        result = await hooks.prepare(machine, ContainerSpec(image=IMAGE))  # type: ignore[arg-type]
+        assert result.env["PIP_INDEX_URL"] == "http://10.0.0.5:3141/index/"
+        assert "HTTPS_PROXY" in result.env
+        mine = await hooks.prepare(  # the client's own index wins
+            machine,  # type: ignore[arg-type]
+            ContainerSpec(image=IMAGE, env={"PIP_INDEX_URL": "https://mirror/simple"}),
+        )
+        assert mine.env["PIP_INDEX_URL"] == "https://mirror/simple"
+        await hooks.teardown_host(machine)  # type: ignore[arg-type]
+        assert cache.closed
+
+
 def test_hooks_copy_per_host() -> None:
     hooks = StockContainerHooks(sif_dir="/s")
     clone = copy.deepcopy(hooks)
