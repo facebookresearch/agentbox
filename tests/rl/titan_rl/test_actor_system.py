@@ -151,10 +151,10 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return state
 
 
-def make_system(host_meshes: list[Any]) -> ColocatedActorSystem:
+def make_system(host_meshes: list[Any], **config: Any) -> ColocatedActorSystem:
     meshes = type("HM", (), {"generators": host_meshes, "trainer": None})()
     return ColocatedActorSystem(
-        ColocatedActorSystem.Config(sif_dir="/sif", install_fault_hook=False),
+        ColocatedActorSystem.Config(sif_dir="/sif", install_fault_hook=False, **config),
         host_meshes=meshes,  # type: ignore[arg-type]
     )
 
