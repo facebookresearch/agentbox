@@ -1,0 +1,87 @@
+# AgentBox sandboxes for TitanRL's TerminalBench recipe
+
+This example uses AgentBox as the sandbox for every rollout of
+[TitanRL](https://github.com/pytorch/torchtitan)'s TerminalBench recipe
+(`torchtitan_recipes/rl/verifiers_terminal_bench.py`). TitanRL runs agents through
+[Verifiers](https://github.com/PrimeIntellect-ai/verifiers) 0.4.1; this example plugs
+in through Verifiers' `CustomRuntimeConfig`, so a recipe only swaps the agent's
+runtime and the rollout worker class. TitanRL itself is unchanged. Shared pieces live in [`../common`](../README.md).
+
+Rollout workers lease one box per rollout from an AgentBox container pool
+([container pool README](../../src/agentbox/applications/container_pool/README.md)) over its REST API. The service
+runs as its own Slurm job next to the RL job (e.g. on CPU nodes; see
+[`../README.md`](../README.md#setup-a-standalone-container-pool)): it leases AgentBox workers from a Slurm array and writes its
+URL and token to a service file the RL job reads. The RL job keeps TitanRL's own
+actor system.
+
+## Architecture
+
+```
+RL job (TitanRL controller = Monarch root client)
+ └─ AgentBoxVerifiersRolloutWorker x W
+      ├─ model endpoint: Verifiers custom tunnel on <routable ip>:<base+rank>
+      └─ Verifiers env (stock) -> agent.runtime = AgentBoxRuntimeConfig
+           └─ AgentBoxBackend: one box per rollout, leased over HTTP
+
+AgentBox container pool (its own job)
+ └─ StockSandboxHooks per host: prebuilt SIF, overlay, private network
+```
+
+| File | What it does |
+| --- | --- |
+| `worker.py` | Rollout worker: connects to the service, serves the model endpoint |
+| `wiring.py` | Pure helpers for the above |
+| `recipes.py` | TitanRL recipes |
+
+## Prerequisites
+
+- A Slurm cluster with Apptainer and working `--fakeroot` on the AgentBox hosts.
+- TitanRL's RL environment (`scripts/install_rl_env.sh` in torchtitan) with
+  `torchmonarch==0.8.1`, `verifiers==0.4.1`, `harbor==0.24.0` and this repo installed.
+- Task images set up as described in [`../README.md`](../README.md#setup-task-images).
+- AgentBox hosts of another CPU architecture (e.g. aarch64 GPU nodes and x86 CPU
+  nodes) need a venv of that architecture for the service and its workers, and SIFs
+  built for it. The RL job only speaks HTTP to the service.
+
+## Run
+
+Start the service, then the RL job; one service per run.
+
+```bash
+sbatch agentbox-pool.sbatch  # the batch script from ../README.md
+AGENTBOX_CONTAINER_POOL_FILE=/shared/run1.service.json python -m torchtitan.rl.actors.monarch.launcher.submit \
+    --module rl.titan_rl.recipes --config rl_grpo_qwen35_9b_terminal_bench_agentbox_standalone_slurm
+```
+
+Rollout workers wait for the service. The service stops (and removes the file)
+on `scancel`, or after `--idle-timeout` seconds without requests once the RL job ends.
+
+The recipe is TitanRL's 9B TerminalBench recipe (16 GPUs) with AgentBox
+sandboxes; its docstring says how to size the pool for it.
+
+### Cluster notes
+
+- Submit from a clean shell, or unset inherited `http(s)_proxy`, `no_proxy` and
+  `UCX_*` variables: interactive environments (e.g. agent sandboxes) set values
+  that compute nodes can't use, and `sbatch` exports them into the job.
+- TitanRL's NIXL weight sync needs `export UCX_TLS=rc,cuda_copy,self,sm` there:
+  `UCX_TLS=tcp` is rejected with GPUs present, and UCX's TCP transport fails to
+  bind on the nodes' IPv6 interfaces.
+- Egress is a domain allowlist and only the submitting uid gets it; boxes run as
+  root via `--fakeroot` (mapped to the user).
+
+## Isolation model
+
+| Aspect | How |
+| --- | --- |
+| Filesystem, `/tmp`, `$HOME`, PIDs, IPC | AgentBox default `--containall` |
+| Writable layer | per-box overlay directory on node-local disk, removed at release |
+| Network | private network namespace; the box's `127.0.0.1:3128` reaches a per-host proxy, nothing else leaves the box |
+| GPUs | none |
+
+## Known limits
+
+- No egress filtering yet (see the [private network README](../../src/agentbox/applications/private_network/README.md)).
+- No per-box memory or CPU limit in this version.
+- Every sandbox command goes through the one service process; very large runs may
+  need the service's planned per-host sharding.
