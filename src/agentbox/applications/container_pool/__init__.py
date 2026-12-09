@@ -22,8 +22,8 @@ through :class:`ContainerPoolClient` and runs commands in them through
 :class:`ContainerRef`. See ``README.md`` in this directory.
 
 Importing the client side doesn't load the server side (Monarch actors, the
-HTTP server): ``ContainerPlan``, ``ContainerPoolHandle``, ``ProvisionHooks``
-and ``start_container_pool`` load on first use.
+HTTP server): ``ContainerPlan``, ``ContainerPoolHandle``, ``ProvisionHooks``,
+``StockSandboxHooks`` and ``start_container_pool`` load on first use.
 """
 
 from typing import Any, TYPE_CHECKING
@@ -53,6 +53,7 @@ if TYPE_CHECKING:
         ContainerPlan,
         ProvisionHooks,
     )
+    from agentbox.applications.container_pool._stock_hooks import StockSandboxHooks
     from agentbox.applications.container_pool.server import (
         ContainerPoolHandle,
         start_container_pool,
@@ -61,6 +62,7 @@ if TYPE_CHECKING:
 _SERVER_SIDE = {
     "ContainerPlan": "_service",
     "ProvisionHooks": "_service",
+    "StockSandboxHooks": "_stock_hooks",
     "ContainerPoolHandle": "server",
     "start_container_pool": "server",
 }
@@ -95,4 +97,5 @@ __all__ = [
     "PoolUnavailableError",
     "ProvisionHooks",
     "start_container_pool",
+    "StockSandboxHooks",
 ]
