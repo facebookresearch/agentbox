@@ -18,7 +18,9 @@ Rollout workers lease one box per rollout from an AgentBox container pool
   file the RL job reads. The RL job keeps TitanRL's own actor system.
 - **Mode B, colocated** (`ColocatedActorSystem`). The service runs inside the RL job
   over one AgentBox proc per generator host (spawned through Monarch), using the CPUs
-  vLLM leaves idle.
+  vLLM leaves idle. With `trainer_hosts=True` the trainer's hosts get boxes too: more
+  hosts, so fewer boxes on each and more rollouts in flight, at the risk of a runaway
+  box slowing or killing the trainer.
 
 ## Architecture
 

@@ -87,6 +87,12 @@ class ColocatedActorSystem(MonarchActorSystem):
 
         require_sif: bool = True
         private_network: bool = True
+        trainer_hosts: bool = False
+        """Also run boxes on the trainer's hosts (when they aren't generator
+        hosts too): more hosts, so fewer boxes on each and more in flight. Off
+        by default: boxes there share the trainer's CPUs and memory, so a
+        runaway box can slow or kill the trainer."""
+
         max_containers_per_host: int = 64
         task_pool_capacity: int | None = None
         install_fault_hook: bool = True
@@ -108,12 +114,16 @@ class ColocatedActorSystem(MonarchActorSystem):
         self._lag_task: asyncio.Task[None] | None = None
 
     def _agentbox_host_meshes(self) -> list[Any]:
-        """Each generator host once, or this host in a single-host run."""
+        """Each generator host once (and the trainer's, with ``trainer_hosts``),
+        or this host in a single-host run."""
         if self._host_meshes is None:
             from monarch.actor import this_host
 
             return [this_host()]
-        return unique_by_identity(self._host_meshes.generators)
+        meshes = list(self._host_meshes.generators)
+        if self.config.trainer_hosts:
+            meshes.append(self._host_meshes.trainer)
+        return unique_by_identity(meshes)
 
     async def _machines_on(self, slices: list[Any], capacity: int) -> list[Machine]:
         """A Machine per host; hosts that fail are logged and left out."""

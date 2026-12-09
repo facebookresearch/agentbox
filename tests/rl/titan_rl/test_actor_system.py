@@ -151,8 +151,10 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return state
 
 
-def make_system(host_meshes: list[Any], **config: Any) -> ColocatedActorSystem:
-    meshes = type("HM", (), {"generators": host_meshes, "trainer": None})()
+def make_system(
+    host_meshes: list[Any], trainer: Any = None, **config: Any
+) -> ColocatedActorSystem:
+    meshes = type("HM", (), {"generators": host_meshes, "trainer": trainer})()
     return ColocatedActorSystem(
         ColocatedActorSystem.Config(sif_dir="/sif", install_fault_hook=False, **config),
         host_meshes=meshes,  # type: ignore[arg-type]
@@ -214,6 +216,22 @@ async def test_hosts_that_fail_to_start_are_left_out(
     monkeypatch.setattr(actor_system_module, "host_slices", lambda m: ["broken", 1])
     await system.spawn_rollout_workers(worker_config(), num_workers=1, num_threads=1)
     assert [m.procs for m in fakes["machines"]] == [1]
+    await system.stop_rollout_workers()
+
+
+async def test_trainer_hosts_are_opt_in(fakes: dict[str, Any]) -> None:
+    generators, trainer = FakeHostMesh(hosts=2), FakeHostMesh(hosts=2)
+    system = make_system([generators], trainer=trainer)
+    await system.spawn_rollout_workers(worker_config(), num_workers=1, num_threads=1)
+    assert not trainer.spawned and len(fakes["machines"]) == 2
+    await system.stop_rollout_workers()
+    fakes["machines"].clear()
+    system = make_system([generators], trainer=trainer, trainer_hosts=True)
+    await system.spawn_rollout_workers(worker_config(), num_workers=1, num_threads=1)
+    assert trainer.spawned == [
+        {"per_host": {"procs": 1}, "name": "agentbox_procs_titanrl_1"}
+    ]
+    assert len(fakes["machines"]) == 4  # 2 generator hosts + 2 trainer hosts
     await system.stop_rollout_workers()
 
 
