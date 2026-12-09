@@ -149,11 +149,12 @@ def _slurm(
 def _qwen35_9b(mode: Mode) -> Controller.Config:
     """TitanRL's 9B TerminalBench recipe with AgentBox sandboxes.
 
-    Up to ~1536 live boxes (12 prompts x 32 samples x 4 in flight). Standalone:
+    Standalone: up to ~1536 live boxes (12 prompts x 32 samples x 4 in flight);
     give the service that many slots (e.g. NUM_WORKERS=24 x BOXES_PER_WORKER=64).
-    Colocated: the generator hosts can't hold that many; lower the rollouts in
-    flight (``async_loop``) to what their spare CPUs allow. Acquires that wait
-    for a slot count against Verifiers' setup timeout.
+    Colocated: the 2 generator hosts can't hold that many, so 128 rollouts are in
+    flight (4 prompts x 16 samples x 2) plus an 89-task validation, on 112 boxes
+    per host. Acquires that wait for a slot count against Verifiers' setup
+    timeout.
     """
     from torchtitan_recipes.rl.verifiers_terminal_bench import (
         _terminal_bench_rollouter_config,
@@ -176,6 +177,14 @@ def _qwen35_9b(mode: Mode) -> Controller.Config:
     config.async_loop = dataclasses.replace(
         loop, validation=dataclasses.replace(loop.validation, freq=10)
     )
+    if mode == "colocated":
+        config.async_loop = dataclasses.replace(
+            config.async_loop,
+            num_prompts_per_train_step=4,
+            num_samples_per_prompt=16,
+            target_offpolicy_steps=1,
+        )
+        return _with_agentbox(config, mode=mode, max_containers_per_host=112)
     return _with_agentbox(config, mode=mode)
 
 
