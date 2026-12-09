@@ -199,8 +199,12 @@ class _TaskPoolActor(Actor):
                 runtime.join(_STOP_TIMEOUT)
 
 
-class _TaskPoolUnavailable(RuntimeError):
-    """Raised when the remote task-pool service has stopped or failed."""
+class TaskPoolUnavailable(RuntimeError):
+    """Raised when the remote task-pool service has stopped or failed.
+
+    A Machine's commands go through its task pool, so once this is raised
+    (e.g. the Machine's worker died), later calls on that Machine raise it too.
+    """
 
 
 @dataclass
@@ -409,8 +413,8 @@ class _TaskPool:
         with self._state_lock:
             failure = self._service_failure
         if failure is not None:
-            raise _TaskPoolUnavailable("task pool service failed") from failure
-        raise _TaskPoolUnavailable("task pool service stopped unexpectedly")
+            raise TaskPoolUnavailable("task pool service failed") from failure
+        raise TaskPoolUnavailable("task pool service stopped unexpectedly")
 
     @staticmethod
     def _as_asyncio_observer(future: Any) -> asyncio.Future[Any]:
@@ -419,10 +423,10 @@ class _TaskPool:
             return cast(asyncio.Future[Any], as_asyncio())
         return cast(asyncio.Future[Any], asyncio.ensure_future(future))
 
-    def _service_error(self) -> _TaskPoolUnavailable:
+    def _service_error(self) -> TaskPoolUnavailable:
         with self._state_lock:
             failure = self._service_failure
-        error = _TaskPoolUnavailable(
+        error = TaskPoolUnavailable(
             "task pool service failed"
             if failure is not None
             else "task pool service stopped unexpectedly"
@@ -435,8 +439,8 @@ class _TaskPool:
         if self._service_stopped or self._service_failure is not None:
             failure = self._service_failure
             if failure is not None:
-                raise _TaskPoolUnavailable("task pool service failed") from failure
-            raise _TaskPoolUnavailable("task pool service stopped unexpectedly")
+                raise TaskPoolUnavailable("task pool service failed") from failure
+            raise TaskPoolUnavailable("task pool service stopped unexpectedly")
 
     def _fail_waiters(self, error: BaseException) -> None:
         with self._state_lock:
@@ -493,7 +497,7 @@ class _TaskPool:
             if abandoning and event.outcome[0] == "cancelled":
                 _set_exception(
                     state.outcome,
-                    _TaskPoolUnavailable("task pool closed before the task finished"),
+                    TaskPoolUnavailable("task pool closed before the task finished"),
                 )
             else:
                 _set_result(state.outcome, event.outcome)

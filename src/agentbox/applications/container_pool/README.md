@@ -166,9 +166,10 @@ Without hooks, the pool starts the spec as is.
 
 - Plain HTTP on the cluster network. The token grants full access to the
   containers: share it like a password (the service file is mode 0600).
-- Hosts are assumed not to die. A dead host isn't detected: its containers'
-  calls fail, and new containers may be placed on it. TODO: detect dead hosts
-  and recover (with client-side retries).
+- A host whose AgentBox worker died is noticed at the next container start
+  there: that start fails, and no new containers go to the host (status stops
+  counting it). Its containers' calls fail, and the host isn't replaced. TODO:
+  detect dead hosts sooner and replace them (with client-side retries).
 - No limits on container age or idleness, and no detection of clients that
   died (TODO). In a rare race, a client's delete of a cancelled acquire (or
   command) reaches the service before the request itself, and the container

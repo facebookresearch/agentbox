@@ -60,6 +60,7 @@ from agentbox.applications.container_pool.server import (
     serve,
 )
 from agentbox.remote.subprocess import CompletedProcess, TimeoutExpired
+from agentbox.tasks.pool import TaskPoolUnavailable
 
 
 @pytest.fixture(autouse=True)
@@ -92,6 +93,7 @@ class FakeMachine:
     def __init__(self, name: str) -> None:
         self.name = name
         self.resource_handle_id = name
+        self.gone = False  # its worker died: every call fails
 
     async def ahostname(self) -> str:
         return f"host-{self.name}"
@@ -101,12 +103,18 @@ class FakeContainer:
     def __init__(
         self, machine: FakeMachine, plan: ContainerPlan, spec: ContainerSpec, name: str
     ) -> None:
+        self.machine = machine
         self.labels = spec.labels
         self.stopped = 0
         self.cancelled = 0
         self.error: BaseException | None = None
 
     async def astart(self) -> None:
+        if self.machine.gone:
+            try:
+                raise RuntimeError("worker proc stopped")
+            except RuntimeError as failure:
+                raise TaskPoolUnavailable("task pool service failed") from failure
         await asyncio.sleep(float(self.labels.get("start_delay", "0")))
         if self.labels.get("fail_start"):
             raise RuntimeError("bad image")
@@ -271,6 +279,28 @@ async def test_placement_spreads_and_caps() -> None:
     assert full.value.kind == "acquire_timeout"
     status = service.status()
     assert (status.in_use, status.available, status.waiting) == (4, 0, 0)
+
+
+async def test_dead_host_is_left_out() -> None:
+    service = await make_service(hosts=2, max_containers_per_host=4)
+    service._hosts["h0"].machine.gone = True  # type: ignore[attr-defined]
+    hostnames = []
+    for i in range(4):
+        try:
+            hostnames.append((await service.acquire(f"l{i}", spec(), None))["hostname"])
+        except ServiceFailure as failure:
+            assert failure.kind == "start_failed"
+            assert "TaskPoolUnavailable" in failure.message
+            hostnames.append("failed")
+    # The first start on h0 fails and marks it dead; the rest go to h1.
+    assert hostnames == ["failed", "host-h1", "host-h1", "host-h1"]
+    status = service.status()
+    assert list(status.hosts) == ["h1"] and (status.total, status.in_use) == (4, 3)
+    # An ordinary start failure doesn't mark its host dead.
+    with pytest.raises(ServiceFailure):
+        await service.acquire("bad", spec(labels={"fail_start": "1"}), None)
+    assert not service._hosts["h1"].dead
+    await service.shutdown()
 
 
 async def test_lifecycle_and_hooks() -> None:

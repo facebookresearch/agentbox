@@ -22,8 +22,9 @@ containers' lifecycles: the service starts a container when asked and stops
 it when released, or when the service shuts down. Starts, stops and commands
 run in tasks the service owns, so they don't depend on any HTTP connection.
 
-TODO: detect and recover from dead hosts (with client-side retries); stop
-containers by age or idleness; per-host CPU/memory budgets (e.g. to leave a
+A host whose worker died is left out once a container start there fails
+(``_worker_gone``). TODO: detect dead hosts sooner and replace them (with
+client-side retries); stop containers by age or idleness; per-host CPU/memory budgets (e.g. to leave a
 colocated program its memory); spread copies of a task across hosts.
 """
 
@@ -51,6 +52,7 @@ from agentbox.applications.container_pool._types import (
     HostStatus,
 )
 from agentbox.remote.subprocess import TimeoutExpired
+from agentbox.tasks.pool import TaskPoolUnavailable
 
 if TYPE_CHECKING:
     from agentbox.actors.machine import Machine
@@ -203,6 +205,7 @@ class _Host:
     hooks: ProvisionHooks
     hostname: str
     leases: set[str] = field(default_factory=set)  # holding a slot
+    dead: bool = False  # its worker is gone: no new containers go there
 
 
 @dataclass(eq=False)
@@ -320,7 +323,11 @@ class ContainerPool:
     def _pick_host(self) -> _Host | None:
         """The least loaded host with room, if any."""
         cap = self.config.max_containers_per_host
-        candidates = [host for host in self._hosts.values() if len(host.leases) < cap]
+        candidates = [
+            host
+            for host in self._hosts.values()
+            if not host.dead and len(host.leases) < cap
+        ]
         return min(candidates, key=lambda host: len(host.leases), default=None)
 
     # Containers
@@ -375,6 +382,7 @@ class ContainerPool:
 
     async def _start(self, lease: _Lease, wait_timeout: float | None) -> dict[str, Any]:
         spec = lease.spec
+        host: _Host | None = None
         try:
             host = await self._wait_for_slot(lease, wait_timeout)
             lease.plan = plan = await asyncio.wait_for(
@@ -401,6 +409,14 @@ class ContainerPool:
             logger.warning(
                 "starting container %s failed", lease.lease_id, exc_info=True
             )
+            if host is not None and not host.dead and _worker_gone(error):
+                # Otherwise the empty-looking host would draw every new container.
+                host.dead = True
+                logger.warning(
+                    "host %s (%s) is gone: no new containers go there",
+                    host.key,
+                    host.hostname,
+                )
             raise ServiceFailure(
                 "start_failed", f"{type(error).__name__}: {error}"
             ) from None
@@ -610,15 +626,17 @@ class ContainerPool:
     # Status and shutdown
 
     def status(self) -> ContainerPoolStatus:
-        total = self.config.max_containers_per_host * len(self._hosts)
-        in_use = sum(len(host.leases) for host in self._hosts.values())
+        """Slots and containers of the live hosts (dead ones aren't counted)."""
+        live = {key: host for key, host in self._hosts.items() if not host.dead}
+        total = self.config.max_containers_per_host * len(live)
+        in_use = sum(len(host.leases) for host in live.values())
         return ContainerPoolStatus(
             total=total,
             in_use=in_use,
             available=total - in_use,
             hosts={
                 key: HostStatus(host.hostname, len(host.leases))
-                for key, host in self._hosts.items()
+                for key, host in live.items()
             },
             waiting=len(self._waiters),
         )
@@ -671,6 +689,18 @@ class ContainerPool:
             )
         except Exception:
             logger.warning("tearing down host %s failed", host.key, exc_info=True)
+
+
+def _worker_gone(error: BaseException) -> bool:
+    """Whether *error* (or one it was raised from) says the host's worker is gone."""
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        if isinstance(current, TaskPoolUnavailable):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
 
 
 def _as_bytes(output: Any) -> bytes:
