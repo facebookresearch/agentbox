@@ -1,0 +1,57 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Build every TitanRL AgentBox recipe (needs torchtitan, its recipes, verifiers)."""
+
+from __future__ import annotations
+
+import pytest
+
+pytest.importorskip("verifiers")
+pytest.importorskip("torchtitan.rl")
+pytest.importorskip("torchtitan_recipes.rl.verifiers_terminal_bench")
+
+from rl.titan_rl import recipes  # noqa: E402
+
+RECIPES = [
+    "rl_grpo_qwen35_9b_terminal_bench_agentbox_standalone_slurm",
+]
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENTBOX_CONTAINER_POOL_FILE", "/tmp/run.service.json")
+
+
+@pytest.mark.parametrize("name", RECIPES)
+def test_recipe_uses_agentbox(name: str) -> None:
+    from agentbox.applications.verifiers_runtime import AgentBoxRuntimeConfig
+    from rl.titan_rl.worker import AgentBoxVerifiersRolloutWorker
+    from torchtitan.rl.actors.monarch.system import MonarchActorSystem
+
+    config = getattr(recipes, name)()
+    worker = config.rollouter.worker
+    assert isinstance(worker, AgentBoxVerifiersRolloutWorker.Config)
+    assert isinstance(worker.environment.agent.runtime, AgentBoxRuntimeConfig)
+    assert worker.service_file == "/tmp/run.service.json"
+    assert type(config.actor_system) is MonarchActorSystem.Config
+    assert (
+        config.launcher.env["AGENTBOX_CONTAINER_POOL_FILE"] == "/tmp/run.service.json"
+    )
+
+
+def test_standalone_needs_a_service_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AGENTBOX_CONTAINER_POOL_FILE")
+    with pytest.raises(ValueError, match="AGENTBOX_CONTAINER_POOL_FILE"):
+        recipes.rl_grpo_qwen35_9b_terminal_bench_agentbox_standalone_slurm()
