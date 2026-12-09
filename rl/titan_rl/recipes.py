@@ -39,6 +39,9 @@ Environment variables (recipes are zero-argument functions):
   and token); rollout workers wait for the service to come up.
 * ``AGENTBOX_TRAIN_DATASET`` / ``AGENTBOX_VALIDATION_DATASET``: Harbor dataset
   ids, defaulting to ``local/tmax@v1`` and ``local/terminal-bench-2-0``.
+* ``AGENTBOX_BIND_TO``: address the Monarch workers listen on (TitanRL's
+  ``SlurmLauncher`` ``bind_to``), e.g. ``::`` on dual-stack clusters, where a
+  hostname resolves to IPv6 first.
 """
 
 from __future__ import annotations
@@ -56,6 +59,11 @@ Mode = Literal["standalone"]
 DEFAULT_TRAIN_DATASET = "local/tmax@v1"
 DEFAULT_VALIDATION_DATASET = "local/terminal-bench-2-0"
 
+# Verifiers' setup timeout (TitanRL's recipe: 600 s). Setup includes leasing and
+# starting the box and installing the harness's dependencies in it; when many
+# boxes download them at once, that can take minutes.
+SETUP_TIMEOUT = 1800.0
+
 
 def _with_agentbox(config: Controller.Config, *, mode: Mode) -> Controller.Config:
     """Return *config* with AgentBox as runtime and rollout worker."""
@@ -64,7 +72,10 @@ def _with_agentbox(config: Controller.Config, *, mode: Mode) -> Controller.Confi
 
     worker = config.rollouter.worker
     environment = worker.environment
-    agent = environment.agent.model_copy(update={"runtime": AgentBoxRuntimeConfig()})
+    timeout = environment.agent.timeout.model_copy(update={"setup": SETUP_TIMEOUT})
+    agent = environment.agent.model_copy(
+        update={"runtime": AgentBoxRuntimeConfig(), "timeout": timeout}
+    )
     environment = environment.model_copy(update={"agent": agent})
     base_fields = {
         f.name: getattr(worker, f.name)
@@ -101,7 +112,11 @@ def _slurm(
             env[name] = os.environ[name]
     return MonarchControllerWithLauncher.Config.from_controller_config(
         config,
-        launcher=SlurmLauncher.Config(gpus_per_node=gpus_per_node, env=env),
+        launcher=SlurmLauncher.Config(
+            gpus_per_node=gpus_per_node,
+            env=env,
+            bind_to=os.environ.get("AGENTBOX_BIND_TO") or None,
+        ),
     )
 
 
@@ -126,6 +141,11 @@ def _qwen35_9b(mode: Mode) -> Controller.Config:
         ),
         max_context_length=131072,
         max_turns=120,
+    )
+    # A held-out curve, not just the first and last step.
+    loop = config.async_loop
+    config.async_loop = dataclasses.replace(
+        loop, validation=dataclasses.replace(loop.validation, freq=10)
     )
     return _with_agentbox(config, mode=mode)
 
