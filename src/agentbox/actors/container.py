@@ -25,8 +25,10 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import math
 import os
 import shlex
+import sys
 import tempfile
 import time
 import uuid
@@ -35,6 +37,11 @@ from typing import Literal, TYPE_CHECKING
 
 from agentbox.actors.machine import Machine
 from agentbox.actors.target import ExecutionTarget
+from agentbox.env import (
+    discover_environment,
+    discover_systemd_user_environment,
+    EnvironmentDiscoverer,
+)
 from agentbox.remote import tree_archive
 from agentbox.remote.file_transfer import FileCopyError
 from monarch.actor import Actor, endpoint, ProcMesh
@@ -204,6 +211,11 @@ class ApptainerOptions:
         writable: Pass ``--writable`` to modify an overlay embedded in the SIF.
             Mutually exclusive with ``writable_tmpfs``; when both are set
             ``writable`` takes precedence.
+        cpus: Pass ``--cpus`` at instance startup to cap aggregate CPU usage.
+            Fractional CPUs are supported, with a minimum of 0.01.
+        memory: Pass ``--memory`` at instance startup to cap resident memory.
+            Uses Apptainer's size syntax, e.g. ``"512M"``. Apptainer manages
+            the limits and applies them to subsequent instance execs.
         extra_args: Raw extra arguments appended after all named flags.
     """
 
@@ -239,10 +251,27 @@ class ApptainerOptions:
     # Like ``overlay``, only passed to ``instance start``, not to ``exec``.
     writable: bool = False
 
+    # Apptainer applies resource limits once, when the instance is started.
+    cpus: float | int | None = dataclasses.field(default=None, kw_only=True)
+    memory: str | None = dataclasses.field(default=None, kw_only=True)
+
     # Escape hatch
     extra_args: list[str] = dataclasses.field(default_factory=list)
 
     def __post_init__(self) -> None:
+        # Match Apptainer's minimum for its fixed 100 ms CPU period:
+        # https://github.com/apptainer/apptainer/blob/v1.4.5/cmd/internal/cli/cgroups.go#L187-L202
+        if self.cpus is not None and (
+            isinstance(self.cpus, bool)
+            or not isinstance(self.cpus, (float, int))
+            or not math.isfinite(self.cpus)
+            or self.cpus < 0.01
+        ):
+            raise ValueError("cpus must be a finite number of at least 0.01")
+        if self.memory is not None and (
+            not isinstance(self.memory, str) or not self.memory.strip()
+        ):
+            raise ValueError("memory must be a non-empty Apptainer size")
         if not self.containall:
             warnings.warn(
                 "ApptainerOptions(containall=False) shares the worker's PID and IPC "
@@ -277,7 +306,7 @@ class ApptainerOptions:
     def to_exec_args(self) -> list[str]:
         """Render flags valid for ``apptainer exec instance://``.
 
-        Excludes instance-scoped filesystem, privilege, and network flags:
+        Excludes instance-scoped filesystem, privilege, network, and limit flags:
         they are established by ``instance start`` and must not be re-passed
         on each ``exec``. ``--fakeroot`` is also silently
         ignored by Apptainer when joining a running instance and produces an
@@ -306,10 +335,34 @@ class ApptainerOptions:
             args.insert(0, "--writable-tmpfs")
         for ov in self.overlay:
             args += ["--overlay", ov]
+        if self.cpus is not None:
+            args += ["--cpus", str(self.cpus)]
+        if self.memory is not None:
+            args += ["--memory", self.memory]
         return args
 
 
 # Shared Apptainer command builders
+
+
+def _discover_apptainer_environment() -> dict[str, str] | None:
+    """Build the env argument for Apptainer lifecycle subprocesses.
+
+    Fill missing XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS values so
+    rootless Linux Apptainer can contact an existing systemd user manager
+    and apply native resource limits.
+
+    Return the full host environment with discovered values, or None to use
+    subprocess's default environment inheritance. Leave os.environ unchanged.
+    """
+    discoverers: list[EnvironmentDiscoverer] = []
+    if sys.platform == "linux" and os.geteuid() != 0:
+        discoverers.append(discover_systemd_user_environment)
+    if not discoverers:
+        return None
+
+    environment = discover_environment(discoverers)
+    return environment if environment != os.environ else None
 
 
 def _apptainer_command(*args: str, config_path: str | None = None) -> list[str]:
@@ -413,6 +466,8 @@ class _ContainerActor(Actor):
     The actor handles instance lifecycle and staging directory management.
     """
 
+    _launcher_env: dict[str, str] | None = None
+
     @endpoint
     def start_instance(
         self,
@@ -437,6 +492,7 @@ class _ContainerActor(Actor):
         import subprocess as _sp
         import time as _time
 
+        self._launcher_env = _discover_apptainer_environment()
         cmd = _build_start_cmd(
             image,
             name,
@@ -462,6 +518,7 @@ class _ContainerActor(Actor):
                 capture_output=True,
                 text=True,
                 timeout=timeout,
+                env=self._launcher_env,
             )
         except FileNotFoundError:
             raise ApptainerNotFoundError(
@@ -482,6 +539,7 @@ class _ContainerActor(Actor):
                     capture_output=True,
                     text=True,
                     timeout=30,
+                    env=self._launcher_env,
                 )
             except (OSError, _sp.SubprocessError) as stop_error:
                 logger.warning(
@@ -550,7 +608,13 @@ class _ContainerActor(Actor):
         timeout = 60.0
         deadline = time.monotonic() + timeout
         try:
-            stopped = _sp.run(cmd, capture_output=True, text=True, timeout=timeout)
+            stopped = _sp.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env=self._launcher_env,
+            )
         except _sp.TimeoutExpired as exc:
             raise RuntimeError(
                 f"Apptainer shutdown timed out after {timeout:g}s for {name}"
@@ -584,6 +648,7 @@ class _ContainerActor(Actor):
                     capture_output=True,
                     text=True,
                     timeout=remaining,
+                    env=self._launcher_env,
                 )
                 payload = _json.loads(result.stdout)
                 instances = payload["instances"]
@@ -636,6 +701,7 @@ class _ContainerActor(Actor):
                 capture_output=True,
                 text=True,
                 check=True,
+                env=self._launcher_env,
             )
             data = _json.loads(result.stdout)
             instances = data.get("instances") or []
