@@ -44,11 +44,19 @@ def test_recipe_uses_agentbox(name: str) -> None:
     worker = config.rollouter.worker
     assert isinstance(worker, AgentBoxVerifiersRolloutWorker.Config)
     assert isinstance(worker.environment.agent.runtime, AgentBoxRuntimeConfig)
+    assert worker.environment.agent.timeout.setup == recipes.SETUP_TIMEOUT
     assert worker.service_file == "/tmp/run.service.json"
     assert type(config.actor_system) is MonarchActorSystem.Config
     assert (
         config.launcher.env["AGENTBOX_CONTAINER_POOL_FILE"] == "/tmp/run.service.json"
     )
+    assert config.launcher.bind_to is None and config.async_loop.validation.freq == 10
+
+
+def test_bind_to_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENTBOX_BIND_TO", "::")
+    config = recipes.rl_grpo_qwen35_9b_terminal_bench_agentbox_standalone_slurm()
+    assert config.launcher.bind_to == "::"
 
 
 def test_standalone_needs_a_service_file(monkeypatch: pytest.MonkeyPatch) -> None:

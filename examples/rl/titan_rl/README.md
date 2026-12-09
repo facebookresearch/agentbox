@@ -67,6 +67,10 @@ sandboxes; its docstring says how to size the pool for it.
 - TitanRL's NIXL weight sync needs `export UCX_TLS=rc,cuda_copy,self,sm` there:
   `UCX_TLS=tcp` is rejected with GPUs present, and UCX's TCP transport fails to
   bind on the nodes' IPv6 interfaces.
+- On dual-stack clusters, where hostnames resolve to IPv6 first, set
+  `AGENTBOX_BIND_TO=::` when submitting so Monarch's workers listen on IPv6
+  too; otherwise the controller can't reach them (`endpoint proc query timed
+  out`).
 - Egress is a domain allowlist and only the submitting uid gets it; boxes run as
   root via `--fakeroot` (mapped to the user).
 
