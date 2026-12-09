@@ -24,6 +24,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+import shlex
 import subprocess
 import textwrap
 from collections.abc import Callable
@@ -62,6 +64,12 @@ class SlurmAllocation:
 
     Replaces untyped ``**slurm_kwargs``.  Immutable after construction
     so the spec can be safely shared and introspected.
+
+    ``extra_srun_args`` contains trusted shell fragments for the worker step.
+
+    Use ``extra_srun_env`` to supply site settings that ``srun`` and its plugins
+    need before starting the worker. Supply literal values for the ``srun``
+    command only; Slurm's ``--export`` option controls worker inheritance.
     """
 
     cpus_per_task: int = 4
@@ -78,8 +86,22 @@ class SlurmAllocation:
     job_name: str = "agentbox-worker"
     worker_logs_base_path: str | None = None
     # Reserve the entire node and let the worker step use all of its CPUs and
-    # GPUs.  Kept last so existing positional construction remains compatible.
+    # GPUs. Kept last among positional fields for construction compatibility.
     whole_node: bool = False
+    extra_srun_env: dict[str, str] = field(default_factory=dict, kw_only=True)
+
+    def __post_init__(self) -> None:
+        for name, value in self.extra_srun_env.items():
+            if not isinstance(name, str) or not re.fullmatch(
+                r"[A-Za-z_][A-Za-z0-9_]*", name
+            ):
+                raise ValueError(
+                    "extra_srun_env keys must be environment variable names"
+                )
+            if not isinstance(value, str) or "\0" in value:
+                raise ValueError(
+                    "extra_srun_env values must be strings without NUL bytes"
+                )
 
 
 @dataclass
@@ -208,6 +230,17 @@ class SlurmArrayChunk:
             )
             whole_node_srun_args = ('"${_agentbox_whole_node_srun_args[@]}"',)
         srun = " ".join(("srun", *whole_node_srun_args, *extra_srun_args))
+        if self.allocation.extra_srun_env:
+            launch_env = shlex.join(
+                [
+                    "env",
+                    *(
+                        f"{name}={value}"
+                        for name, value in self.allocation.extra_srun_env.items()
+                    ),
+                ]
+            )
+            srun = f"{launch_env} {srun}"
         # Workers bind an OS-assigned port and register it with this server.
         lines.append(f'export AGENTBOX_PORT_SERVER="{self.port_server_addr}"')
         lines.append(f"{srun} {self.python_exe} -m agentbox.worker_bootstrap")
