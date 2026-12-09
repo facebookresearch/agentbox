@@ -101,10 +101,13 @@ sandboxes; their docstrings say how to size the pool for them.
 | Writable layer | per-container overlay directory on node-local disk, removed at release |
 | Network | private network namespace; the container's `127.0.0.1:3128` reaches a per-host proxy, nothing else leaves the container |
 | GPUs | none |
+| CPU, memory | not capped per box yet (TODO): a host's boxes share its CPUs and memory |
 
 ## Known limits
 
 - Egress filtering is minimal: the proxy refuses only loopback and cloud metadata
   destinations (see the [private network README](../../../src/agentbox/applications/private_network/README.md)).
-- No per-box memory or CPU limit in this version.
+- TODO: per-box CPU and memory caps (cgroups), in both modes. Until then a host's boxes
+  share its CPUs and memory, so one runaway box can slow its neighbours or get them (or the
+  AgentBox worker) OOM-killed; size the pool workers' memory with headroom.
 - Every sandbox command goes through the one service process.
