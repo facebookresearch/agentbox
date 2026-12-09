@@ -33,6 +33,25 @@ Use synchronous methods from synchronous code and the `a`-prefixed methods
 from an event loop. Modules and names beginning with `_` are implementation
 details.
 
+## Slurm worker environment
+
+Pass Slurm's [`--export`](https://slurm.schedmd.com/srun.html#OPT_export) option
+through `SlurmAllocation.extra_srun_args` to choose which launcher variables
+the worker inherits. `--export=ALL` includes values from `extra_srun_env`:
+
+```python
+from agentbox import AgentBoxManager, SlurmAllocation
+
+allocation = SlurmAllocation(
+    extra_srun_env={"SITE_SETTING": "value"},
+    extra_srun_args=("--export=ALL",),
+)
+with AgentBoxManager.create_slurm(allocation=allocation) as manager:
+    manager.wait_for_workers(min_available=1)
+    with manager.acquire_machine() as machine:
+        print(machine.run(["printenv", "SITE_SETTING"], check=True).stdout)
+```
+
 ## Extending AgentBox
 
 Integrations with other systems, such as evaluation harnesses or agent

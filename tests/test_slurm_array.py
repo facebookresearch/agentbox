@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
+import sys
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -33,6 +35,20 @@ from agentbox.actors.resource_managers.slurm_array import (
 
 
 _PORT_SERVER = "login-node:43210"
+
+
+@pytest.mark.parametrize(
+    "name", ["", "1NAME", "NAME=VALUE", "NAME WITH SPACE", "--help", 1]
+)
+def test_extra_srun_env_rejects_invalid_names(name):
+    with pytest.raises(ValueError, match="environment variable names"):
+        SlurmAllocation(extra_srun_env={name: "value"})
+
+
+@pytest.mark.parametrize("value", ["contains\0nul", 1, None])
+def test_extra_srun_env_rejects_invalid_values(value):
+    with pytest.raises(ValueError, match="strings without NUL"):
+        SlurmAllocation(extra_srun_env={"SITE_SETTING": value})
 
 
 def _make_chunk(
@@ -211,6 +227,70 @@ class TestSubmit:
             "srun --cpu-bind=none "
             "${SLURM_GPUS_ON_NODE:+--gres=gpu:${SLURM_GPUS_ON_NODE}} python"
         ) in script
+
+    @pytest.mark.parametrize("whole_node", [False, True])
+    def test_srun_environment_preserves_literals_and_command_scope(
+        self, tmp_path, monkeypatch, whole_node
+    ):
+        value = "spaces 'quotes' \"double\" $HOME $(touch injected) `touch injected`\nnext=part"
+        allocation = SlurmAllocation(
+            whole_node=whole_node,
+            extra_srun_args=("--cpu-bind=none",),
+            extra_srun_env={"SITE_SETTING": value, "EMPTY_SETTING": ""},
+        )
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(stdout="12345\n", returncode=0)
+            SlurmArrayChunk(
+                chunk_size=1, allocation=allocation, port_server_addr=_PORT_SERVER
+            ).submit()
+        script = mock_run.call_args.kwargs["input"]
+
+        # Exercise shell quoting with a fake srun that observes launcher inputs.
+        srun = tmp_path / "srun"
+        srun.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            "print(json.dumps({'site': os.environ['SITE_SETTING'], "
+            "'empty': os.environ['EMPTY_SETTING'], 'argv': sys.argv[1:]}))\n"
+        )
+        srun.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.defpath}")
+        monkeypatch.setenv("SITE_SETTING", "inherited")
+        monkeypatch.setenv("EMPTY_SETTING", "inherited-empty")
+        monkeypatch.setenv("SLURM_CPUS_ON_NODE", "8")
+        monkeypatch.setenv("SLURM_GPUS_ON_NODE", "0")
+        monkeypatch.setenv("SLURM_ARRAY_TASK_ID", "0")
+        # Check a later command in the same batch shell for leaked overrides.
+        inspect_environment = (
+            "import json, os; print(json.dumps({"
+            "'site': os.environ.get('SITE_SETTING'), "
+            "'empty': os.environ.get('EMPTY_SETTING')}))"
+        )
+        script += shlex.join([sys.executable, "-c", inspect_environment]) + "\n"
+        result = subprocess.run(
+            ["bash"],
+            input=script,
+            capture_output=True,
+            text=True,
+            check=True,
+            cwd=tmp_path,
+        )
+        payload, subsequent_environment = map(json.loads, result.stdout.splitlines())
+        assert payload["site"] == value
+        assert payload["empty"] == ""
+        assert payload["argv"][-4:] == [
+            "--cpu-bind=none",
+            "python",
+            "-m",
+            "agentbox.worker_bootstrap",
+        ]
+        if whole_node:
+            assert "--cpus-per-task=8" in payload["argv"]
+        assert subsequent_environment == {
+            "site": "inherited",
+            "empty": "inherited-empty",
+        }
+        assert not (tmp_path / "injected").exists()
 
     @patch("agentbox.actors.resource_managers.slurm_array.scrubbed_slurm_env")
     @patch("subprocess.run")
