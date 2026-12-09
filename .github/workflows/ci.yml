@@ -67,7 +67,7 @@ jobs:
           cache-dependency-path: pyproject.toml
 
       - name: Install
-        run: pip install -e .
+        run: pip install -e ".[container-pool]"
 
       - name: Build CI image
         uses: ./.github/actions/build_sif
@@ -81,3 +81,7 @@ jobs:
       - name: Private network smoke test
         run: python ci/ci_private_network_smoketest.py
         timeout-minutes: 10
+
+      - name: Container pool smoke test
+        timeout-minutes: 15
+        run: python ci/ci_container_pool_smoketest.py
