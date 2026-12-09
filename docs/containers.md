@@ -41,6 +41,25 @@ The exact command construction and validation live in
 [`container.py`](../src/agentbox/actors/container.py) and are covered by
 [`tests/test_external_container.py`](../tests/test_external_container.py).
 
+## CPU and memory limits
+
+Use Apptainer's native options to limit a container's CPU and memory (if the installation supports it).
+See Apptainer [resource limit documentation](https://apptainer.org/docs/user/main/cgroups.html#command-line-limit-flags).
+
+```python
+from agentbox import ApptainerOptions, Container
+
+options = ApptainerOptions(cpus=0.5, memory="512M")
+with Container(machine, image="docker://python:3.12-slim", options=options) as box:
+    # Allocate 1 GiB inside a 512MiB container.
+    result = box.run(
+        ["python3", "-c", "data = bytearray(1024 * 1024 * 1024)"],
+        timeout=30,
+    )
+    assert result.returncode != 0, "Expected the allocation to exceed the memory limit"
+    print(f"Allocation exited with code {result.returncode}")
+```
+
 ## Files
 
 `upload` and `download` move files and directories through a private,
