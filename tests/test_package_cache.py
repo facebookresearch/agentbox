@@ -145,13 +145,22 @@ class UpstreamHandler(http.server.BaseHTTPRequestHandler):
         if self.path == "/simple/":
             return (
                 200,
-                b'<html><body><a href="demo/">demo</a></body></html>',
+                b'<html><body><a href="demo/">demo</a> <a href="flaky/">flaky</a>'
+                b"</body></html>",
                 "text/html",
             )
         if self.path == "/simple/demo/":
             link = f'<a href="{base}/files/demo-1.0-py3-none-any.whl#sha256={SHA}">demo-1.0-py3-none-any.whl</a>'
             return 200, f"<html><body>{link}</body></html>".encode(), "text/html"
+        if self.path == "/simple/flaky/":
+            link = f'<a href="{base}/files/flaky-1.0-py3-none-any.whl#sha256={SHA}">flaky-1.0-py3-none-any.whl</a>'
+            return 200, f"<html><body>{link}</body></html>".encode(), "text/html"
         if self.path == "/files/demo-1.0-py3-none-any.whl":
+            return 200, WHEEL, "application/octet-stream"
+        if self.path == "/files/flaky-1.0-py3-none-any.whl":
+            # The first download fails, as on a transient upstream error.
+            if self.command == "GET" and self.server.hits[self.path] == 1:
+                return 503, b"try again", "text/plain"
             return 200, WHEEL, "application/octet-stream"
         if self.path == "/python/20261201/cpython.tar.gz":
             return 200, PYTHON, "application/octet-stream"
@@ -166,6 +175,12 @@ class UpstreamHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         self.server.hits[self.path] += 1
+        if self.path == "/python/20261201/truncated.tar.gz":  # the body stops early
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(PYTHON)))
+            self.end_headers()
+            self.wfile.write(PYTHON[:100])
+            return
         status, body, kind = self._body()
         if status == 200 and not self.path.startswith("/simple/"):
             time.sleep(0.3)  # slow enough for requests to overlap
@@ -229,6 +244,19 @@ def test_concurrent_requests_download_a_file_once(served: tuple[Any, Upstream]) 
     assert [r.status_code for r in replies] == [200] * 8
     assert all(r.data == WHEEL for r in replies)
     assert upstream.hits["/files/demo-1.0-py3-none-any.whl"] == 1
+    assert sorted(r.headers["X-Cache"] for r in replies) == ["HIT"] * 7 + ["MISS"]
+
+
+def test_a_failed_download_is_retried(served: tuple[Any, Upstream]) -> None:
+    app, upstream = served
+    path = "/index/flaky/flaky-1.0-py3-none-any.whl"
+    first = app.test_client().get(path)  # upstream answered 503
+    assert first.status_code == 302 and first.headers["X-Cache"] == "REDIRECT"
+    second = app.test_client().get(path)  # proxpi alone would redirect again
+    assert second.status_code == 200 and second.data == WHEEL
+    assert second.headers["X-Cache"] == "MISS"
+    assert app.test_client().get(path).headers["X-Cache"] == "HIT"
+    assert upstream.hits["/files/flaky-1.0-py3-none-any.whl"] == 2
 
 
 def test_python_downloads_are_fetched_once(
@@ -244,6 +272,19 @@ def test_python_downloads_are_fetched_once(
         "/python/20261201/missing.tar.gz"
     )
     assert app.test_client().get("/python/../etc/passwd").status_code in (400, 404)
-    assert app.test_client().get("/agentbox").json == {
-        "service": "agentbox-package-cache"
-    }
+    identity = app.test_client().get("/agentbox").json
+    assert identity["service"] == "agentbox-package-cache"
+    assert (
+        identity["stats"]["python_miss"] == 1 and identity["stats"]["python_hit"] == 5
+    )
+
+
+def test_a_truncated_python_download_is_not_kept(served: tuple[Any, Upstream]) -> None:
+    app, upstream = served
+    from agentbox.applications.package_cache import _server
+
+    reply = app.test_client().get("/python/20261201/truncated.tar.gz")
+    assert reply.status_code == 302 and reply.headers["X-Cache"] == "REDIRECT"
+    folder = os.path.join(_server._PYTHON_DIR, "20261201")
+    left = os.listdir(folder) if os.path.isdir(folder) else []
+    assert not [name for name in left if name.startswith("truncated")]

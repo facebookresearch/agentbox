@@ -34,7 +34,12 @@ container ── pip / uv ──▶ http://<host>:3141 ── first request per 
   of containers downloads each file once. proxpi does that with a wait of 0.9 s
   by default and has a small race; the cache waits up to `download_timeout`
   (600 s) and adds a lock per file. A download that fails or takes longer
-  redirects the client to the upstream file.
+  redirects the client to the upstream file, and the next request for the file
+  tries again (proxpi alone keeps redirecting it until it restarts). Python
+  downloads go to a temporary file, checked against `Content-Length` and synced
+  to disk before they are renamed into place.
+- File responses carry `X-Cache: HIT`, `MISS` or `REDIRECT`; `/agentbox` reports
+  the counts of each (and identifies the service for health checks).
 - `container_env` sets `UV_DEFAULT_INDEX`, `PIP_INDEX_URL`, `PIP_TRUSTED_HOST`
   (pip refuses a plain-HTTP index otherwise) and `UV_PYTHON_INSTALL_MIRROR`; a
   container's own values win. uv honors them even with `--no-config`.
