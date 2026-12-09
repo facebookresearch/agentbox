@@ -21,9 +21,9 @@ leases a container from an AgentBox container pool
 (``agentbox.applications.container_pool``).
 This subclass adds what that needs:
 
-* **The service.** Its URL and token come from the service file the standalone
-  service writes (or from the actor system, when the service runs inside the
-  job). ``setup_async`` puts them in the process environment, where the runtime
+* **The service.** Its URL and token come from the actor system (colocated
+  mode) or from the service file the standalone service writes.
+  ``setup_async`` puts them in the process environment, where the runtime
   backend finds them, and connects. The worker owns no AgentBox actors; on
   close it releases the boxes its rollouts left.
 * **Interception.** Boxes call the model through Verifiers' interception
@@ -81,7 +81,7 @@ class AgentBoxVerifiersRolloutWorker(VerifiersRolloutWorker):
         """Address boxes use to reach this worker; default: its routable IPv4."""
 
         service_url: str | None = None
-        """URL of a service started inside this job by its actor system."""
+        """URL of a colocated service, set by ``ColocatedActorSystem``."""
 
         service_token: str | None = None
         """Token of that service. Not serialized."""
@@ -129,8 +129,8 @@ class AgentBoxVerifiersRolloutWorker(VerifiersRolloutWorker):
             os.environ[POOL_FILE_ENV] = config.service_file
         elif not os.environ.get(POOL_FILE_ENV):
             raise RuntimeError(
-                "no AgentBox service: set service_file (the service file of "
-                "python -m agentbox.applications.container_pool serve)"
+                "no AgentBox service: set service_file (standalone service) "
+                "or use ColocatedActorSystem"
             )
         await verifiers_runtime.aclose_client()
         client = await verifiers_runtime.get_client(config.service_wait)

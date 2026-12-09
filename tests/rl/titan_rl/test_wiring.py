@@ -18,7 +18,51 @@
 from __future__ import annotations
 
 import pytest
-from rl.titan_rl.wiring import interception_for_rank
+from agentbox import is_agentbox_failure
+from rl.titan_rl.wiring import (
+    AGENTBOX_PROCS,
+    host_slices,
+    interception_for_rank,
+    unique_by_identity,
+)
+
+
+class FakeMesh:
+    """A proc mesh of *size* procs whose slices record their coordinates."""
+
+    def __init__(self, name: str, size: int) -> None:
+        self.name = name
+        self.procs = size
+
+    def flatten(self, dim: str) -> FakeMesh:
+        assert dim == "rank"
+        return self
+
+    def size(self) -> int:
+        return self.procs
+
+    def slice(self, **coords: int) -> tuple[str, dict[str, int]]:
+        return (self.name, coords)
+
+
+def test_host_slices_one_per_host() -> None:
+    meshes = [FakeMesh("a", 2), FakeMesh("b", 1)]  # 2 hosts; this_host()
+    assert host_slices(meshes) == [
+        ("a", {"rank": 0}),
+        ("a", {"rank": 1}),
+        ("b", {"rank": 0}),
+    ]
+
+
+def test_unique_by_identity_keeps_order() -> None:
+    a, b = object(), object()
+    assert unique_by_identity([a, b, a, b, a]) == [a, b]
+
+
+def test_agentbox_proc_names_are_classified_as_agentbox() -> None:
+    assert is_agentbox_failure(f"{AGENTBOX_PROCS}_0-AbCdEf")
+    assert not is_agentbox_failure("generator_0-xyz")
+    assert not is_agentbox_failure("container_service-xyz")
 
 
 def test_interception_for_rank_sets_one_reachable_server() -> None:

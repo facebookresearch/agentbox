@@ -15,20 +15,56 @@
 
 """Wiring between TitanRL's actors and AgentBox that doesn't need TitanRL.
 
-:mod:`rl.titan_rl.worker` subclasses a TitanRL class, so it imports TitanRL.
-The decisions it makes live here, so they can be tested without it:
+:mod:`rl.titan_rl.worker` and :mod:`rl.titan_rl.actor_system` subclass TitanRL
+classes, so they import TitanRL. The decisions they make live here, so they can
+be tested without it:
 
+* :func:`host_slices`: one single-proc slice per host of the AgentBox proc
+  meshes, the hosts of the colocated container pool.
 * :func:`interception_for_rank`: the Verifiers interception server each
   rollout worker runs, reachable from boxes on other hosts.
+* :func:`unique_by_identity`: TitanRL hands generators that share a node the
+  same ``HostMesh`` object; AgentBox procs go on each node once.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any
+from collections.abc import Iterable, Sequence
+from typing import Any, TypeVar
 
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
+
+#: Name of the AgentBox proc meshes; ``agentbox_``-prefixed, so AgentBox's
+#: failure filters (``is_agentbox_failure``) recognize them.
+AGENTBOX_PROCS = "agentbox_procs_titanrl"
+
+
+def unique_by_identity(items: Iterable[T]) -> list[T]:
+    """Drop repeats of the same object, keeping first-seen order."""
+    seen: set[int] = set()
+    out: list[T] = []
+    for item in items:
+        if id(item) not in seen:
+            seen.add(id(item))
+            out.append(item)
+    return out
+
+
+def host_slices(meshes: Sequence[Any]) -> list[Any]:
+    """One single-proc slice per proc of *meshes*.
+
+    The AgentBox meshes have one proc per host (``spawn_procs(per_host={"procs":
+    1})``), so that is one slice per host.
+    """
+    slices: list[Any] = []
+    for mesh in meshes:
+        flat = mesh.flatten("rank")
+        slices += [flat.slice(rank=rank) for rank in range(flat.size())]
+    return slices
 
 
 def interception_for_rank(
