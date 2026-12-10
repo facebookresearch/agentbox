@@ -49,7 +49,11 @@ Environment variables (recipes are zero-argument functions):
   hostname resolves to IPv6 first.
 * ``AGENTBOX_LAUNCHER_ENV``: ``NAME=VALUE[,NAME=VALUE...]`` added to the
   environment TitanRL's ``SlurmLauncher`` exports to the job's hosts: settings
-  the job's steps need at your site (e.g. a Slurm plugin's opt-in).
+  the job's steps need at your site (e.g. a Slurm plugin's opt-in, such as one
+  for the cgroup delegation per-box caps need in colocated recipes).
+* ``AGENTBOX_BOX_LIMITS``: ``0`` turns per-box CPU and memory caps off in
+  colocated recipes (e.g. on hosts that can't enforce cgroup limits); the
+  standalone service sets them through ``--provision-hooks-kwargs``.
 """
 
 from __future__ import annotations
@@ -122,6 +126,7 @@ def _with_agentbox(
             sif_dir=os.environ.get("AGENTBOX_SIF_DIR", ""),
             max_containers_per_host=max_containers_per_host,
             trainer_hosts=trainer_hosts,
+            box_limits=os.environ.get("AGENTBOX_BOX_LIMITS", "1") != "0",
         )
     return config
 
