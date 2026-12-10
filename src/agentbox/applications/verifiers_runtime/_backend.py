@@ -57,6 +57,16 @@ from verifiers.v1.runtimes.runtime import Runtime
 
 logger = logging.getLogger(__name__)
 
+# Starts "$@" in the background with its output appended to the log ($1) and
+# returns: the job gets its own session (setsid, when the image has it) and none
+# of this command's pipes, which the pool waits on until they close.
+_DETACH = (
+    'log=$1; shift; : >> "$log" || exit 1; '
+    "if command -v setsid >/dev/null 2>&1; "
+    'then setsid "$@" >> "$log" 2>&1 < /dev/null & '
+    'else "$@" >> "$log" 2>&1 < /dev/null & fi'
+)
+
 # Under --fakeroot the box's root can't chown to host uids it doesn't map, so
 # GNU tar's default "restore ownership as root" fails; Harbor stages tests with
 # tar. The task's own environment may still override it.
@@ -180,10 +190,29 @@ class AgentBoxBackend(RuntimeBackend):
             result.stderr.decode(errors="replace"),
         )
 
+    async def run_background(
+        self, runtime: Runtime, argv: list[str], env: dict[str, str], log: str
+    ) -> None:
+        """Start *argv* detached in the box with its output in *log*, and
+        return; it runs until the box is released (e.g. Verifiers' in-box
+        relay, on boxes whose network can reach the interception server)."""
+        result = await self._require_ref().arun(
+            ["sh", "-c", _DETACH, "sh", log, *argv],
+            cwd=self._workdir,
+            env={**DEFAULT_COMMAND_ENV, **runtime.process_env(env)},
+            timeout=60,
+            text=False,
+        )
+        if result.returncode != 0:
+            detail = result.stderr.decode(errors="replace").strip()[-500:]
+            raise RuntimeError(
+                f"starting {argv[0]!r} in the background failed: {detail}"
+            )
+
     async def exec(self, runtime: Runtime, argv: list[str], env: dict[str, str]):  # type: ignore[no-untyped-def]
         raise NotImplementedError(
-            "AgentBoxBackend has no streaming exec; Terminus and Harbor grading "
-            "don't need it, and rollouts on it skip Verifiers' in-box relay"
+            "AgentBoxBackend has no streaming exec (run_background starts "
+            "detached processes); Terminus and Harbor grading don't need it"
         )
 
     async def write(self, runtime: Runtime, path: str, data: bytes) -> None:
