@@ -31,8 +31,9 @@ the environment, taskset, harness and grading stay stock. Per rollout,
 The pool's URL and token come from the service file named by
 ``$AGENTBOX_CONTAINER_POOL_FILE`` (or ``$AGENTBOX_CONTAINER_POOL_URL`` and
 ``$AGENTBOX_CONTAINER_POOL_TOKEN``); they are never stored in the runtime
-config, which Verifiers copies into traces. Rollouts on these boxes skip
-Verifiers' in-box relay; see ``_relay.py``.
+config, which Verifiers copies into traces. Verifiers' in-box relay runs on
+these boxes, started detached, and connects through the box's proxy; see
+``_relay.py``.
 
 Verifiers is not an AgentBox dependency; this module needs ``verifiers==0.5.0``
 installed.
