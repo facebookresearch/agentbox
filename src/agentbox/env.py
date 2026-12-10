@@ -104,7 +104,7 @@ def discover_systemd_user_environment(environ: Mapping[str, str]) -> dict[str, s
     if sys.platform != "linux":
         return {}
 
-    runtime = environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    runtime = environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.geteuid()}"
     if not os.path.isdir(runtime) or not os.access(runtime, os.W_OK):
         return {}
 

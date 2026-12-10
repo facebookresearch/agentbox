@@ -37,6 +37,14 @@ from typing import Literal, TYPE_CHECKING
 
 from agentbox.actors.machine import Machine
 from agentbox.actors.target import ExecutionTarget
+from agentbox.cgroups import (
+    CgroupLimits,
+    MANAGED_LIMIT_FLAGS,
+    _CgroupHook,
+    _prepare_cgroup_hook,
+    native_limit_args,
+    within_cgroup,
+)
 from agentbox.env import (
     discover_environment,
     discover_systemd_user_environment,
@@ -211,11 +219,12 @@ class ApptainerOptions:
         writable: Pass ``--writable`` to modify an overlay embedded in the SIF.
             Mutually exclusive with ``writable_tmpfs``; when both are set
             ``writable`` takes precedence.
-        cpus: Pass ``--cpus`` at instance startup to cap aggregate CPU usage.
+        cpus: Cap aggregate CPU usage for the instance and its execs.
             Fractional CPUs are supported, with a minimum of 0.01.
-        memory: Pass ``--memory`` at instance startup to cap resident memory.
-            Uses Apptainer's size syntax, e.g. ``"512M"``. Apptainer manages
-            the limits and applies them to subsequent instance execs.
+        memory: Cap instance memory using Apptainer's size syntax, e.g. ``"512M"``.
+        memory_swap: Cap memory plus swap, like Apptainer's ``--memory-swap``.
+            Requires ``memory``; ``"-1"`` allows unlimited swap. When unset or
+            ``"0"``, the container can swap up to ``memory``, as with Apptainer.
         extra_args: Raw extra arguments appended after all named flags.
     """
 
@@ -251,9 +260,10 @@ class ApptainerOptions:
     # Like ``overlay``, only passed to ``instance start``, not to ``exec``.
     writable: bool = False
 
-    # Apptainer applies resource limits once, when the instance is started.
+    # The worker chooses how to apply resource limits at instance startup.
     cpus: float | int | None = dataclasses.field(default=None, kw_only=True)
     memory: str | None = dataclasses.field(default=None, kw_only=True)
+    memory_swap: str | None = dataclasses.field(default=None, kw_only=True)
 
     # Escape hatch
     extra_args: list[str] = dataclasses.field(default_factory=list)
@@ -272,6 +282,25 @@ class ApptainerOptions:
             not isinstance(self.memory, str) or not self.memory.strip()
         ):
             raise ValueError("memory must be a non-empty Apptainer size")
+        if self.memory_swap is not None:
+            if not isinstance(self.memory_swap, str) or not self.memory_swap.strip():
+                raise ValueError("memory_swap must be a non-empty Apptainer size")
+            if self.memory is None:
+                raise ValueError("memory_swap requires memory")
+        limits = {"--cpus": self.cpus, "--memory": self.memory, "--memory-swap": self.memory_swap}
+        duplicated = sorted(
+            {
+                flag
+                for arg in self.extra_args
+                if (flag := arg.split("=", 1)[0]) in MANAGED_LIMIT_FLAGS
+                and limits[flag] is not None
+            }
+        )
+        if duplicated:
+            raise ValueError(
+                f"extra_args duplicates limit flags {', '.join(duplicated)}; "
+                "set them only through cpus, memory, and memory_swap"
+            )
         if not self.containall:
             warnings.warn(
                 "ApptainerOptions(containall=False) shares the worker's PID and IPC "
@@ -318,12 +347,17 @@ class ApptainerOptions:
         return args
 
     def to_start_args(self) -> list[str]:
-        """Render flags for ``apptainer instance start`` (superset of exec args).
+        """Render flags for a standalone native ``apptainer instance start``.
 
-        Includes ``--overlay``, ``--writable``, and ``--fakeroot`` which are
-        applied once at instance startup.  ``--writable`` takes precedence over
-        ``--writable-tmpfs`` when both are set.
+        AgentBox's managed launch instead selects how to apply limits on the
+        worker before adding any cgroup-related flags.
         """
+        return self._base_start_args() + native_limit_args(
+            self.cpus, self.memory, self.memory_swap
+        )
+
+    def _base_start_args(self) -> list[str]:
+        """Render startup flags that don't depend on the worker's cgroup strategy."""
         args = self._common_args()
         if self.network:
             args += ["--net", "--network", self.network]
@@ -335,11 +369,12 @@ class ApptainerOptions:
             args.insert(0, "--writable-tmpfs")
         for ov in self.overlay:
             args += ["--overlay", ov]
-        if self.cpus is not None:
-            args += ["--cpus", str(self.cpus)]
-        if self.memory is not None:
-            args += ["--memory", self.memory]
         return args
+
+    def _cgroup_limits(self) -> CgroupLimits | None:
+        if self.cpus is not None or self.memory is not None:
+            return self.cpus, self.memory, self.memory_swap
+        return None
 
 
 # Shared Apptainer command builders
@@ -467,6 +502,8 @@ class _ContainerActor(Actor):
     """
 
     _launcher_env: dict[str, str] | None = None
+    _cgroup_hook: _CgroupHook | None = None
+    _instance_running: bool = False
 
     @endpoint
     def start_instance(
@@ -478,7 +515,8 @@ class _ContainerActor(Actor):
         binds: list[str],
         timeout: float | None = None,
         apptainer_config_path: str | None = None,
-    ) -> None:
+        limits: CgroupLimits | None = None,
+    ) -> str | None:
         """Start an Apptainer instance on the remote node.
 
         Args:
@@ -492,24 +530,34 @@ class _ContainerActor(Actor):
         import subprocess as _sp
         import time as _time
 
-        self._launcher_env = _discover_apptainer_environment()
-        cmd = _build_start_cmd(
-            image,
-            name,
-            start_args,
-            env,
-            binds,
-            apptainer_config_path=apptainer_config_path,
-        )
-        logger.info(
-            "Container phase started phase=boot instance=%s "
-            "timeout_seconds=%s command=%s",
-            name,
-            timeout,
-            _format_apptainer_command_for_log(cmd),
-        )
+        if self._cgroup_hook is not None and self._cgroup_hook.path is not None:
+            if self._instance_running:
+                raise RuntimeError("Stop the instance before replacing its cgroup")
+            # An earlier failed boot left its cgroup busy; retry the removal.
+            self._cgroup_hook.cleanup()
+        launcher_env = _discover_apptainer_environment()
+        cgroup_hook = _prepare_cgroup_hook(limits, launcher_env or os.environ, start_args)
+        self._launcher_env = launcher_env
+        self._cgroup_hook = cgroup_hook
         started_at = _time.monotonic()
+        started = False
         try:
+            cmd = _build_start_cmd(
+                image,
+                name,
+                start_args + cgroup_hook.native_args(),
+                env,
+                binds,
+                apptainer_config_path=apptainer_config_path,
+            )
+            cmd = cgroup_hook.wrap(cmd)
+            logger.info(
+                "Container phase started phase=boot instance=%s "
+                "timeout_seconds=%s command=%s",
+                name,
+                timeout,
+                _format_apptainer_command_for_log(cmd),
+            )
             # Keep the host environment for Apptainer/GPU/module setup;
             # the command's --cleanenv prevents it from entering the container.
             _sp.run(
@@ -520,6 +568,7 @@ class _ContainerActor(Actor):
                 timeout=timeout,
                 env=self._launcher_env,
             )
+            started = True
         except FileNotFoundError:
             raise ApptainerNotFoundError(
                 "apptainer binary not found on the target node. "
@@ -582,6 +631,14 @@ class _ContainerActor(Actor):
                 f"apptainer instance start failed (rc={e.returncode})\n"
                 f"stdout:\n{stdout_s}\nstderr:\n{stderr_s}"
             ) from e
+        finally:
+            if not started:
+                try:
+                    cgroup_hook.cleanup()
+                except OSError:
+                    # The hook keeps its path so the next start retries removal.
+                    logger.warning("Could not remove cgroup after boot failure", exc_info=True)
+        self._instance_running = True
         elapsed = _time.monotonic() - started_at
         logger.info(
             "Container phase completed phase=boot instance=%s "
@@ -590,6 +647,7 @@ class _ContainerActor(Actor):
             elapsed,
             timeout,
         )
+        return cgroup_hook.path
 
     @endpoint
     def stop_instance(
@@ -680,6 +738,11 @@ class _ContainerActor(Actor):
                             stopped.returncode,
                             _subprocess_output_text(stopped.stderr),
                         )
+                    self._instance_running = False
+                    if self._cgroup_hook is not None:
+                        # On failure, keep the hook so a retried stop can remove it.
+                        self._cgroup_hook.cleanup()
+                        self._cgroup_hook = None
                     return
 
             time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
@@ -800,7 +863,10 @@ class Container(ExecutionTarget):
         self._options = options or ApptainerOptions()
         self._apptainer_config_path = apptainer_config_path
         self._apptainer_args: list[str] = self._options.to_exec_args()
-        self._apptainer_start_args: list[str] = self._options.to_start_args()
+        self._apptainer_start_args: list[str] = self._options._base_start_args()
+        limits = self._options._cgroup_limits()
+        self._limit_args = (limits,) if limits is not None else ()
+        self._cgroup_path: str | None = None
         self._env: dict[str, str] = dict(env) if env else {}
         # Warn about env vars that apptainer cannot handle via --env:
         #   - names containing "%%" (bash exported functions, e.g. BASH_FUNC_foo%%)
@@ -837,6 +903,15 @@ class Container(ExecutionTarget):
     def instance_name(self) -> str:
         """The Apptainer instance name."""
         return self._instance_name
+
+    def _limits_for_log(self) -> str:
+        """Describe requested limits, which the worker applies at startup."""
+        if not self._limit_args:
+            return ""
+        (limits,) = self._limit_args
+        names = ("cpus", "memory", "memory_swap")
+        rendered = " ".join(f"{n}={v}" for n, v in zip(names, limits, strict=True) if v is not None)
+        return f" (resource limits: {rendered}; the worker selects native or delegated)"
 
     def _start_cmd(self, start_args: list[str] | None = None) -> list[str]:
         """Build the effective ``apptainer instance start`` command."""
@@ -882,11 +957,12 @@ class Container(ExecutionTarget):
         self._bind_mounts_effective = effective_binds
         start_args = list(self._apptainer_start_args)
         logger.info(
-            "Starting container: %s",
+            "Starting container: %s%s",
             _format_apptainer_command_for_log(self._start_cmd(start_args)),
+            self._limits_for_log(),
         )
 
-        actor.start_instance.choose(
+        cgroup = actor.start_instance.choose(
             self._image,
             self._instance_name,
             start_args,
@@ -894,7 +970,9 @@ class Container(ExecutionTarget):
             effective_binds,
             self._start_timeout,
             self._apptainer_config_path,
+            *self._limit_args,
         ).get()
+        self._cgroup_path = cgroup if self._limit_args else None
         self._running = True
         self._register_with_machine()
 
@@ -917,11 +995,12 @@ class Container(ExecutionTarget):
         self._bind_mounts_effective = effective_binds
         start_args = list(self._apptainer_start_args)
         logger.info(
-            "Starting container: %s",
+            "Starting container: %s%s",
             _format_apptainer_command_for_log(self._start_cmd(start_args)),
+            self._limits_for_log(),
         )
 
-        await actor.start_instance.choose(
+        cgroup = await actor.start_instance.choose(
             self._image,
             self._instance_name,
             start_args,
@@ -929,7 +1008,9 @@ class Container(ExecutionTarget):
             effective_binds,
             self._start_timeout,
             self._apptainer_config_path,
+            *self._limit_args,
         )
+        self._cgroup_path = cgroup if self._limit_args else None
         self._running = True
         self._register_with_machine()
 
@@ -983,6 +1064,7 @@ class Container(ExecutionTarget):
                 self._apptainer_config_path,
             ).get()
             self._running = False
+            self._cgroup_path = None
             self._unregister_from_machine()
 
         if self._staging_dir is not None:
@@ -1031,6 +1113,7 @@ class Container(ExecutionTarget):
                 self._apptainer_config_path,
             )
             self._running = False
+            self._cgroup_path = None
             self._unregister_from_machine()
 
         if self._staging_dir is not None:
@@ -1067,7 +1150,9 @@ class Container(ExecutionTarget):
         cwd: str | None = None,
     ) -> list[str]:
         """Build the ``apptainer exec`` prefix for this container."""
-        return _build_exec_prefix(
+        if self._limit_args and not self._running:
+            raise RuntimeError("Start the container before running with resource limits")
+        argv = _build_exec_prefix(
             self._instance_name,
             apptainer_config_path=self._apptainer_config_path,
             instance_env=self._env,
@@ -1076,6 +1161,7 @@ class Container(ExecutionTarget):
             env=env,
             cwd=cwd,
         )
+        return within_cgroup(self._cgroup_path, argv)
 
     @property
     def _proc_mesh_for_exec(self) -> ProcMesh:
