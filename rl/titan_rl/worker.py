@@ -31,7 +31,7 @@ This subclass adds what that needs:
   and boxes call this host's routable address (see
   :func:`rl.titan_rl.wiring.interception_for_rank`).
 
-Requires TitanRL (``torchtitan``) and Verifiers 0.4.1, which are not AgentBox
+Requires TitanRL (``torchtitan``) and Verifiers 0.5.0, which are not AgentBox
 dependencies.
 """
 
