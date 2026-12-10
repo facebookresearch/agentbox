@@ -441,3 +441,51 @@ def test_backend_takes_no_memory_snapshots() -> None:
     # The direct route assumes it: with snapshots, rollouts would read relay state
     # and start tool relays.
     assert not rt.AgentBoxBackend.SUPPORTS_MEMORY_SNAPSHOTS
+
+
+async def test_background_processes_start_detached(client: FakeClient) -> None:
+    backend = make_backend()
+    await backend.start()
+    runtime = backend.bind()
+    await backend.run_background(runtime, ["python3", "relay.py"], {"A": "1"}, "r.log")
+    argv, kwargs = client.ref.runs[-1]
+    assert argv[:2] == ["sh", "-c"] and argv[3:] == [
+        "sh",
+        "r.log",
+        "python3",
+        "relay.py",
+    ]
+    assert kwargs["env"]["A"] == "1" and kwargs["cwd"] == "/app"
+
+
+def test_the_detached_job_holds_none_of_the_starters_pipes(tmp_path: Any) -> None:
+    """The pool waits for a command's output pipes to close: a job that kept them
+    would hang the start until its timeout."""
+    import os
+    import signal
+    import time
+
+    log, pidfile = tmp_path / "job.log", tmp_path / "job.pid"
+    job = f"echo $$ > {pidfile}; exec sleep 60"
+    started = time.monotonic()
+    done = subprocess.run(
+        ["sh", "-c", rt._DETACH, "sh", str(log), "sh", "-c", job],
+        capture_output=True,
+        start_new_session=True,
+        timeout=10,
+    )
+    assert done.returncode == 0 and time.monotonic() - started < 5
+    for _ in range(50):
+        if pidfile.exists() and pidfile.read_text().strip():
+            break
+        time.sleep(0.1)
+    pid = int(pidfile.read_text())
+    try:
+        os.kill(pid, 0)  # still running after the starter returned
+    finally:
+        os.kill(pid, signal.SIGKILL)
+    bad = subprocess.run(
+        ["sh", "-c", rt._DETACH, "sh", str(tmp_path / "missing" / "x.log"), "true"],
+        capture_output=True,
+    )
+    assert bad.returncode != 0  # an unwritable log fails the start
