@@ -68,7 +68,10 @@ async def test_container_sends_limits_to_worker_without_choosing_a_strategy(
         actor.create_staging_dir.choose.return_value.get.return_value = "/tmp/staging"
         actor.start_instance.choose.return_value.get.return_value = None
         container.start()
-    assert actor.start_instance.choose.call_args.args[2] == ["--no-home", "--containall"]
+    assert actor.start_instance.choose.call_args.args[2] == [
+        "--no-home",
+        "--containall",
+    ]
     assert actor.start_instance.choose.call_args.args[-1] == (0.5, "128M", None)
     prefix = container._exec_prefix()
     assert prefix[:2] == ["apptainer", "exec"]

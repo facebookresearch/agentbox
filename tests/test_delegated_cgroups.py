@@ -56,7 +56,10 @@ def test_delegated_limits_create_and_remove_only_a_child(hierarchy, monkeypatch)
     child = Path(cgroups.create_delegated_cgroup(0.5, "512M"))
     assert child.parent == hierarchy
     assert child.is_dir()
-    assert writes == [(child, "cpu.max", "50000 100000"), (child, "memory.max", "536870912")]
+    assert writes == [
+        (child, "cpu.max", "50000 100000"),
+        (child, "memory.max", "536870912"),
+    ]
     assert (hierarchy / "cgroup.subtree_control").read_text() == "cpu memory"
     cgroups.remove_delegated_cgroup(str(child))
     assert not child.exists()
@@ -175,9 +178,17 @@ def test_unavailable_strategy_never_starts_an_unlimited_instance(
     monkeypatch.setattr(cgroups, "preflight_native_limits", _missing_systemd)
     monkeypatch.setattr(cgroups, "create_delegated_cgroup", not_delegated)
     monkeypatch.setattr(subprocess, "run", run)
-    with pytest.raises(RuntimeError, match=f"systemd.*delegated limits unavailable:.*{expected}"):
+    with pytest.raises(
+        RuntimeError, match=f"systemd.*delegated limits unavailable:.*{expected}"
+    ):
         endpoint_method(_ContainerActor, "start_instance")(
-            _ContainerActor(), "image.sif", "inst", start_args, {}, [], limits=(0.5, None, None)
+            _ContainerActor(),
+            "image.sif",
+            "inst",
+            start_args,
+            {},
+            [],
+            limits=(0.5, None, None),
         )
     run.assert_not_called()
 
@@ -186,15 +197,31 @@ def test_native_launch_failure_does_not_retry_with_delegation(monkeypatch):
     delegated = MagicMock()
     monkeypatch.setattr(cgroups, "preflight_native_limits", lambda _env: None)
     monkeypatch.setattr(cgroups, "create_delegated_cgroup", delegated)
-    run = MagicMock(side_effect=subprocess.CalledProcessError(1, "apptainer", stderr="boot failed"))
+    run = MagicMock(
+        side_effect=subprocess.CalledProcessError(1, "apptainer", stderr="boot failed")
+    )
     monkeypatch.setattr(subprocess, "run", run)
     with pytest.raises(RuntimeError, match="boot failed"):
         endpoint_method(_ContainerActor, "start_instance")(
-            _ContainerActor(), "image.sif", "inst", [], {}, [], limits=(0.5, "512M", None)
+            _ContainerActor(),
+            "image.sif",
+            "inst",
+            [],
+            {},
+            [],
+            limits=(0.5, "512M", None),
         )
     assert run.call_args.args[0] == [
-        "apptainer", "instance", "start", "--cleanenv",
-        "--cpus", "0.5", "--memory", "512M", "image.sif", "inst",
+        "apptainer",
+        "instance",
+        "start",
+        "--cleanenv",
+        "--cpus",
+        "0.5",
+        "--memory",
+        "512M",
+        "image.sif",
+        "inst",
     ]
     delegated.assert_not_called()
 
@@ -266,7 +293,9 @@ def test_delegation_skips_the_workers_own_cgroup(hierarchy, monkeypatch):
     assert child.parent == hierarchy
 
 
-def test_delegation_continues_past_ancestors_without_controllers(hierarchy, monkeypatch):
+def test_delegation_continues_past_ancestors_without_controllers(
+    hierarchy, monkeypatch
+):
     (hierarchy / "cgroup.subtree_control").write_text("memory")
     mount = hierarchy.parent
     (mount / "cgroup.procs").touch()
@@ -478,9 +507,9 @@ def test_start_retries_a_cgroup_left_by_a_failed_boot(tmp_path, monkeypatch):
     actor._cgroup_hook = cgroups._DelegatedCgroupHook(0.5, None, None)
     actor._cgroup_hook.path = str(stale)
     start = endpoint_method(_ContainerActor, "start_instance")
-    assert start(actor, "image.sif", "inst", [], {}, [], limits=(0.5, None, None)) == str(
-        fresh
-    )
+    assert start(
+        actor, "image.sif", "inst", [], {}, [], limits=(0.5, None, None)
+    ) == str(fresh)
     assert not stale.exists()
 
     # A running instance keeps its cgroup, and a rejected start changes nothing.
