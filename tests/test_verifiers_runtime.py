@@ -658,24 +658,26 @@ def test_the_patched_relay_connects_directly_without_a_proxy_for_the_upstream(
     upstream.server.shutdown()
 
 
-def test_the_patched_relay_names_the_proxy_when_it_fails(tmp_path: Any) -> None:
+def test_the_patched_relay_does_not_bypass_a_dead_proxy(tmp_path: Any) -> None:
+    upstream = _Upstream()  # reachable directly, but the proxy applies to it
     closed = _free_port()  # nothing listens: the proxy is down
     process, port, log = _relay_program(
         tmp_path,
         _relay.patched_source(STOCK_RELAY),
-        _proxy_env(closed),
-        "http://127.0.0.2:9",
+        _proxy_env(closed, no_proxy="localhost"),
+        f"http://127.0.0.1:{upstream.port}",
     )
     try:
-        _call(port, timeout=3)  # the relay keeps retrying; read its log
+        assert _call(port, timeout=3) != 200  # the relay keeps retrying
         for _ in range(100):
-            if f"via proxy 127.0.0.1:{closed}" in log.read_text():
+            if "unreachable" in log.read_text():
                 break
             time.sleep(0.05)
-        assert f"via proxy 127.0.0.1:{closed}" in log.read_text()
+        assert "unreachable" in log.read_text() and upstream.seen == []
     finally:
         process.kill()
         process.wait()
+        upstream.server.shutdown()
 
 
 async def test_the_relay_is_blamed_only_when_it_gave_up_on_a_request() -> None:
@@ -726,9 +728,9 @@ def test_what_the_patch_relies_on_in_verifiers() -> None:
     import ast
     import inspect
 
-    assert STOCK_RELAY.count('\nif __name__ == "__main__":\n') == 1
-    assert "    def connection(self)" in STOCK_RELAY
-    assert "class Config:" in STOCK_RELAY
+    # Each edit replaces one exact piece of the stock relay program.
+    for stock, _ in _relay._EDITS:
+        assert STOCK_RELAY.count(stock) == 1, stock[:60]
     # Each launch reads the module global, which install() swaps.
     package = Path(vf_relay.__file__).parents[2]
     users = sorted(
