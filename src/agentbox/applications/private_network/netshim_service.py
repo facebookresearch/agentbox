@@ -402,7 +402,7 @@ class _Box:
     connections: set[asyncio.Task[None]]
 
 
-class Service:
+class PrivateNetworkService:
     """Serve the proxy port of every attached container from one event loop."""
 
     def __init__(self, port: int = DEFAULT_PORT, proxy: ForwardProxy | None = None):
@@ -615,7 +615,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.port, args.upstream, files,
     )  # fmt: skip
     proxy = ForwardProxy(upstream=args.upstream)
-    asyncio.run(Service(args.port, proxy).serve(args.control))
+    asyncio.run(PrivateNetworkService(args.port, proxy).serve(args.control))
     return 0
 
 

@@ -15,7 +15,8 @@
 """AgentBox private network CI smoketest.
 
 Starts two containers with private networks on one worker, against the
-CI-built SIF, and checks that:
+CI-built SIF, one with ``fakeroot=True`` and one with ``userns=True`` (the
+default), and checks that:
   1. Each has its own ports and ``localhost``: both serve on ``127.0.0.1:8000``,
      and each reaches only its own server.
   2. A proxied client in a container reaches the internet and an HTTP server
@@ -86,13 +87,16 @@ def main(local: bool = False) -> None:
 def _check_containers(
     machine: Machine, network: PrivateNetwork, image: str, worker_url: str
 ) -> None:
-    options = network.container_options(
+    fakeroot = network.container_options(
         ApptainerOptions(fakeroot=True, writable_tmpfs=True)
+    )
+    userns = network.container_options(
+        ApptainerOptions(userns=True, writable_tmpfs=True)
     )
     env = network.container_env()
     with (
-        Container(machine, image, options=options, env=env) as a,
-        Container(machine, image, options=options, env=env) as b,
+        Container(machine, image, options=fakeroot, env=env) as a,
+        Container(machine, image, options=userns, env=env) as b,
     ):
         print("Containers started.")
         for name, box in (("a", a), ("b", b)):
@@ -100,7 +104,7 @@ def _check_containers(
             box.spawn(["sh", "-c", SERVE.format(name=name)])
         for name, box in (("a", a), ("b", b)):
             _check(box, "http://127.0.0.1:8000/name", name, f"own port ({name})")
-        pypi = "https://pypi.org/simple/pip/"  # retried: a remote site may blip
+        pypi = "https://pypi.org/simple/pip/"  # retried: a remote site may fail transiently
         _check(a, pypi, "<!DOCTYPE html>", "internet", attempts=3)
         _check(a, worker_url, "hello from the worker", "proxied egress")
         direct = {"no_proxy": "*", "NO_PROXY": "*"}

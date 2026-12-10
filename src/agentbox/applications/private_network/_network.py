@@ -178,14 +178,20 @@ class PrivateNetwork:
     def container_options(
         self, options: ApptainerOptions | None = None
     ) -> ApptainerOptions:
-        """Return *options* (default ``ApptainerOptions(fakeroot=True)``) with
-        a loopback-only network namespace.
+        """Return *options* (default ``ApptainerOptions(userns=True)``) with
+        a loopback-only network namespace; their other settings are kept.
+
+        The container needs its own user namespace: ``userns=True``, or
+        ``fakeroot=True``, which also runs it as root. :meth:`attach` joins the
+        container's network namespace from the worker without root, which Linux
+        allows only if that namespace belongs to a user namespace of the
+        worker's user.
 
         Raises:
             ValueError: *options* sets neither ``fakeroot`` nor ``userns``, or
                 sets another network.
         """
-        options = options or ApptainerOptions(fakeroot=True)
+        options = options or ApptainerOptions(userns=True)
         if not (options.fakeroot or options.userns):
             raise ValueError(
                 "private networks need the container in its own user namespace: "

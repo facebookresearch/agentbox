@@ -76,10 +76,10 @@ async def echo_port(serve) -> int:
     return await serve(_echo)
 
 
-async def _attached(proxy: svc.ForwardProxy) -> svc.Service:
+async def _attached(proxy: svc.ForwardProxy) -> svc.PrivateNetworkService:
     """A service on a free port with this process attached as ``box``."""
     for _ in range(5):
-        service = svc.Service(port=_free_port(), proxy=proxy)
+        service = svc.PrivateNetworkService(port=_free_port(), proxy=proxy)
         try:
             await service.attach("box", pid=os.getpid())
             return service
@@ -285,7 +285,7 @@ class TestService:
         writer.close()
 
     async def test_a_process_exit_detaches_it(self) -> None:
-        service = svc.Service(port=_free_port())
+        service = svc.PrivateNetworkService(port=_free_port())
         sleeper = await asyncio.create_subprocess_exec("sleep", "60")
         await service.attach("box", pid=sleeper.pid)
         sleeper.kill()
@@ -337,7 +337,7 @@ class TestService:
         with socket.socket() as taken:
             taken.bind(("127.0.0.1", 0))
             taken.listen()
-            service = svc.Service(port=taken.getsockname()[1])
+            service = svc.PrivateNetworkService(port=taken.getsockname()[1])
             with pytest.raises(RuntimeError, match="listen on .* already in use"):
                 await service.attach("box", pid=os.getpid())
         assert service.boxes == {}
@@ -403,7 +403,8 @@ class TestPrivateNetwork:
         net = PrivateNetwork(_LocalMachine())
         opts = net.container_options(ApptainerOptions(fakeroot=True))
         assert opts.network == "none" and opts.fakeroot
-        assert net.container_options().network == "none"
+        default = net.container_options()
+        assert default.network == "none" and default.userns and not default.fakeroot
         with pytest.raises(ValueError, match="own user namespace"):
             net.container_options(ApptainerOptions())
         with pytest.raises(ValueError, match="already set network"):
