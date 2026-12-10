@@ -23,6 +23,7 @@ cd "$(dirname "$0")/.."
 # helpers.
 MYPYPATH="src:examples:examples/harnesses:ci" mypy \
   src/agentbox \
+  examples/cgroup_demo.py \
   examples/container_demo.py \
   examples/machine_demo.py \
   examples/tty_terminal.py \

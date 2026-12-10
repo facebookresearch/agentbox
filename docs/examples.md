@@ -9,6 +9,7 @@ for options.
 | [`machine_demo.py`](../examples/machine_demo.py) | nothing | `run`/`arun`, `spawn` (pipes and PTY), `upload`/`download` on a local worker |
 | [`tty_terminal.py`](../examples/tty_terminal.py) | nothing (Apptainer with `--image`) | Interactive or one-shot remote terminal over a PTY |
 | [`container_demo.py`](../examples/container_demo.py) | Apptainer | Container commands, interactive shell, files, overlays, GPUs |
+| [`cgroup_demo.py`](../examples/cgroup_demo.py) | Apptainer, Linux cgroup v2 | CPU and memory limits on a local or Slurm worker |
 
 ## Agent harnesses
 
