@@ -15,7 +15,7 @@
 
 """A Verifiers runtime whose boxes are containers leased from an AgentBox container pool.
 
-See ``README.md`` in this directory. Needs ``verifiers==0.4.1``.
+See ``README.md`` in this directory. Needs ``verifiers==0.5.0``.
 """
 
 from agentbox.applications.verifiers_runtime._backend import (

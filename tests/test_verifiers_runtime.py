@@ -16,7 +16,7 @@
 """Tests for the Verifiers runtime application (AgentBox container pool boxes).
 
 The pool client is a stand-in; the Verifiers side is real
-(``verifiers==0.4.1``, skipped when not installed).
+(``verifiers==0.5.0``, skipped when not installed).
 """
 
 from __future__ import annotations
@@ -229,3 +229,215 @@ async def test_cleanup_releases_synchronously(client: FakeClient) -> None:
     backend.cleanup()  # nothing left
     await backend.teardown()
     assert not client.released
+
+
+from agentbox.applications.verifiers_runtime import _relay  # noqa: E402
+# Rollouts on AgentBox boxes skip Verifiers' in-box relay (``_relay.py``).
+
+from verifiers.v1.configs.harness import HarnessConfig  # noqa: E402
+from verifiers.v1.configs.interception import (  # noqa: E402
+    CustomTunnelConfig,
+    InterceptionServerConfig,
+)
+from verifiers.v1.harness import Harness  # noqa: E402
+from verifiers.v1.interception import InterceptionServer  # noqa: E402
+from verifiers.v1.task import Task, TaskData  # noqa: E402
+
+
+class _ProbeHarness(Harness[HarnessConfig]):
+    """Stands in for a harness program in the box: one chat completion against the
+    endpoint Verifiers hands it (``launch_result`` replaces it, to fail)."""
+
+    endpoints: list[str] = []
+    launch_result: Any = None
+
+    async def setup(self, runtime: Any) -> None:
+        pass
+
+    async def launch(self, ctx, trace, runtime, endpoint, secret, mcp_urls, data):  # type: ignore[no-untyped-def]
+        import httpx
+        from verifiers.v1.runtimes import ProgramResult
+
+        type(self).endpoints.append(endpoint)
+        if type(self).launch_result is not None:
+            return type(self).launch_result
+        async with httpx.AsyncClient(timeout=30) as http:
+            reply = await http.post(
+                f"{endpoint}/chat/completions",
+                headers={"Authorization": f"Bearer {secret}"},
+                json={
+                    "model": ctx.model,
+                    "messages": [{"role": "user", "content": "hi"}],
+                },
+            )
+        return ProgramResult(0 if reply.status_code == 200 else 1, reply.text, "")
+
+
+def _free_port() -> int:
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+async def _rollout(monkeypatch: Any, client: FakeClient) -> tuple[Any, str]:
+    """One real Verifiers rollout on an AgentBox box (stand-in pool) whose harness
+    calls a stub model through a real interception server on a custom tunnel."""
+    import sys
+    import types
+
+    from aiohttp import web
+
+    async def chat(request: Any) -> Any:
+        body = await request.json()
+        return web.json_response({
+            "id": "c1", "object": "chat.completion", "created": 0,
+            "model": body["model"],
+            "choices": [{"index": 0, "finish_reason": "stop",
+                         "message": {"role": "assistant", "content": "done"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        })  # fmt: skip
+
+    probe = types.ModuleType("agentbox_test_probe_harness")
+    probe.ProbeHarness = _ProbeHarness  # type: ignore[attr-defined]
+    probe.__all__ = ["ProbeHarness"]  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, probe.__name__, probe)
+    monkeypatch.setenv("AGENTBOX_TEST_KEY", "k")
+    model_port, interception_port = _free_port(), _free_port()
+    app = web.Application()
+    app.router.add_post("/v1/chat/completions", chat)
+    model = web.AppRunner(app)
+    await model.setup()
+    await web.TCPSite(model, "127.0.0.1", model_port).start()
+    url = f"http://127.0.0.1:{interception_port}"
+    tunnel = CustomTunnelConfig(url=url, port=interception_port)
+    server = InterceptionServer(
+        InterceptionServerConfig(tunnel=tunnel), requires_tunnel=True
+    )
+    config = vf.AgentConfig(
+        model="m",
+        harness=HarnessConfig(id=probe.__name__),
+        runtime=rt.AgentBoxRuntimeConfig(image="python:3.12-slim"),
+        client=vf.EvalClientConfig(
+            base_url=f"http://127.0.0.1:{model_port}/v1",
+            api_key_var="AGENTBOX_TEST_KEY",
+        ),
+    )
+    try:
+        async with server:
+            trace = await vf.Agent(config, interception=server).run(
+                Task(TaskData(prompt="hi", image="python:3.12-slim"))
+            )
+    finally:
+        await model.cleanup()
+    return trace, url
+
+
+async def test_a_rollout_calls_the_interception_server_without_a_relay(
+    client: FakeClient, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(_ProbeHarness, "endpoints", [])
+    trace, url = await _rollout(monkeypatch, client)
+    assert _ProbeHarness.endpoints == [f"{url}/v1"]  # not a relay on the box
+    assert not trace.errors and trace.num_turns == 1
+    assert not any("vf-relay" in " ".join(argv) for argv, _ in client.ref.runs)
+    assert client.released == [client.ref]
+
+
+async def test_a_failed_harness_is_recorded_as_such(
+    client: FakeClient, monkeypatch: Any
+) -> None:
+    from verifiers.v1.runtimes import ProgramResult
+
+    monkeypatch.setattr(_ProbeHarness, "launch_result", ProgramResult(1, "", "boom"))
+    trace, _ = await _rollout(monkeypatch, client)
+    assert [error.type for error in trace.errors] == ["HarnessError"]
+
+
+def test_the_stand_in_covers_what_rollouts_use_of_their_relay() -> None:
+    """Fails when a Verifiers upgrade changes how rollouts use their relay."""
+    import ast
+    import inspect
+    from pathlib import Path
+
+    from verifiers.v1 import rollout
+
+    source = Path(inspect.getfile(rollout)).read_text()
+    used, awaited, calls = set(), set(), []
+    for node in ast.walk(ast.parse(source)):
+        relay_attribute = (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Attribute)
+            and node.value.attr == "_relay"
+        )
+        if relay_attribute:
+            used.add(node.attr)  # type: ignore[union-attr]
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id == "Relay":
+                calls.append({keyword.arg for keyword in node.keywords})
+        if isinstance(node, (ast.Await, ast.Call)):
+            inner = node.value if isinstance(node, ast.Await) else node
+            func = getattr(inner, "func", None)
+            if isinstance(func, ast.Attribute) and isinstance(
+                func.value, ast.Attribute
+            ):
+                if func.value.attr == "_relay":
+                    awaited.add(func.attr)
+    provided = set(dir(_relay._DirectRoute(None)))
+    assert used <= provided, used - provided
+    for name in awaited | {"stop"}:  # stop is an async exit-stack callback
+        assert inspect.iscoroutinefunction(getattr(_relay._DirectRoute, name)), name
+    assert calls and all(keywords <= {"running", "direct"} for keywords in calls)
+    # Rollouts are the only place that builds a relay, through the module global.
+    package = Path(inspect.getfile(rollout)).parent
+    builders = [
+        path.relative_to(package).as_posix()
+        for path in package.rglob("*.py")
+        if "Relay(" in path.read_text() and "interception/relay" not in path.as_posix()
+    ]
+    assert builders == ["rollout.py"]
+
+
+def test_the_relay_is_replaced_only_for_agentbox_runtimes(monkeypatch: Any) -> None:
+    from types import SimpleNamespace
+
+    from verifiers.v1 import rollout
+
+    calls: list[tuple[Any, ...]] = []
+
+    def original(*args: Any, **kwargs: Any) -> str:  # stands in for Relay
+        calls.append(args)
+        return "relay"
+
+    monkeypatch.setattr(rollout, "Relay", original)
+    _relay.install()
+    _relay.install()  # idempotent: one wrapper
+    assert rollout.Relay.__wrapped__ is original
+    box = SimpleNamespace(backend=make_backend(), host_url=lambda url: url)
+    other = SimpleNamespace(backend=object())
+    assert isinstance(rollout.Relay(box, "t"), _relay._DirectRoute)
+    assert rollout.Relay(other, "t") == "relay"
+    # Tool server and restored relays need memory snapshots: never on AgentBox.
+    assert rollout.Relay(box, "t", direct=True) == "relay"
+    assert rollout.Relay(box, "t", running={"pid": 1}) == "relay"
+    assert len(calls) == 3
+
+
+async def test_the_direct_route_hands_out_the_upstream_url() -> None:
+    from verifiers.v1.errors import RelayError, TunnelError
+
+    route = _relay._DirectRoute(type("R", (), {"host_url": lambda self, url: url})())
+    assert await route.connect("http://h:1", {"s": "s"}) == "http://h:1"
+    await route.reroute("http://h:1")  # the same URL: nothing to follow
+    with pytest.raises(TunnelError):
+        await route.reroute("http://other:2")
+    with pytest.raises(RelayError):
+        _ = route.state
+    assert await route.failure() is None
+
+
+def test_backend_takes_no_memory_snapshots() -> None:
+    # The direct route assumes it: with snapshots, rollouts would read relay state
+    # and start tool relays.
+    assert not rt.AgentBoxBackend.SUPPORTS_MEMORY_SNAPSHOTS
