@@ -20,5 +20,6 @@ See ``README.md`` in this directory.
 """
 
 from agentbox.applications.private_network._network import PrivateNetwork
+from agentbox.applications.private_network._pasta import PastaNetwork
 
-__all__ = ["PrivateNetwork"]
+__all__ = ["PastaNetwork", "PrivateNetwork"]

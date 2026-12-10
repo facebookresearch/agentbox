@@ -37,6 +37,18 @@ If the worker reaches the internet only through a proxy, pass it as
 `PrivateNetwork(machine, upstream="proxy.example:3128")` (plain HTTP, no
 credentials): the service doesn't read the worker's proxy variables.
 
+## Prototype: `PastaNetwork`
+
+`PastaNetwork(machine)` has the same wiring, but connects each container with a
+[pasta](https://passt.top) process on the worker (rootless Podman's default
+network) instead of a proxy: containers get an interface, routes and DNS, so
+any client and protocol works, including ones that ignore `HTTP(S)_PROXY`. It
+needs pasta on the workers, and gives up the proxy's egress rules: containers
+reach whatever the worker reaches, except the worker's loopback (no port
+forwarding, no gateway mapping). `proxy=True` adds this page's proxy for
+proxy-aware tools, for sites whose egress refuses pasta's connections. See the
+docstring of [`_pasta.py`](_pasta.py).
+
 ## Limits
 
 - Only clients that honor `HTTP(S)_PROXY` reach the internet (apt, pip, uv,

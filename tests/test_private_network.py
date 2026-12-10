@@ -461,3 +461,88 @@ class TestPrivateNetwork:
             await net.adetach(_FakeContainer())
         for directory in machine.dirs:
             os.unlink(f"{directory}.log")
+
+
+# Prototype: PastaNetwork (pasta itself runs only in the real-container smoke test).
+
+
+class _PastaProcess:
+    def __init__(self, exits: bool = False) -> None:
+        self.returncode: int | None = 1 if exits else None
+        self.terminated = False
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def terminate(self) -> None:
+        self.terminated, self.returncode = True, -15
+
+    def wait(self, timeout: float | None = None) -> int:
+        return self.returncode or 0
+
+    def kill(self) -> None:
+        self.returncode = -9
+
+
+class _PastaMachine:
+    """Stand-in worker: pasta exists, one instance runs, its route appears."""
+
+    def __init__(
+        self, *, has_pasta: bool = True, route: bool = True, exits: bool = False
+    ):
+        self.has_pasta, self.route, self.exits = has_pasta, route, exits
+        self.spawned: list[list[str]] = []
+        self.processes: list[_PastaProcess] = []
+
+    def run(self, cmd, check=False, **kwargs):
+        if cmd[0] == "sh":
+            return subprocess.CompletedProcess(cmd, 0 if self.has_pasta else 1, "", "")
+        if cmd[:3] == ["apptainer", "instance", "list"]:
+            listing = '{"instances": [{"instance": "agentbox-ctr-test", "pid": 4242}]}'
+            return subprocess.CompletedProcess(cmd, 0, listing, "")
+        if cmd[0] == "grep":
+            return subprocess.CompletedProcess(cmd, 0 if self.route else 1, "", "")
+        raise AssertionError(cmd)
+
+    def spawn(self, cmd):
+        self.spawned.append(cmd)
+        self.processes.append(_PastaProcess(self.exits))
+        return self.processes[-1]
+
+
+def test_pasta_connects_each_container_with_safe_options() -> None:
+    from agentbox.applications.private_network import PastaNetwork
+
+    machine = _PastaMachine()
+    with PastaNetwork(machine) as net:
+        assert net.container_options().network == "none"
+        assert net.container_env({"A": "1"}) == {"A": "1"}  # no proxy variables
+        net.attach(_FakeContainer())
+        (cmd,) = machine.spawned
+        assert cmd[0] == "pasta" and "--no-map-gw" in cmd
+        for flag in ("-t", "-u", "-T", "-U"):  # no port forwarding either way
+            assert cmd[cmd.index(flag) + 1] == "none"
+        assert cmd[cmd.index("--netns") + 1] == "/proc/4242/ns/net"
+        net.detach(_FakeContainer())
+        assert machine.processes[0].terminated
+        net.detach(_FakeContainer())  # twice is fine
+
+
+def test_pasta_reports_what_goes_wrong() -> None:
+    from agentbox.applications.private_network import PastaNetwork
+
+    with pytest.raises(RuntimeError, match="not on the worker"):
+        PastaNetwork(_PastaMachine(has_pasta=False)).start()
+    machine = _PastaMachine(route=False, exits=True)
+    net = PastaNetwork(machine)
+    net.start()
+    with pytest.raises(RuntimeError, match="did not configure"):
+        net.attach(_FakeContainer())
+    assert net._processes == {}
+
+
+def test_pasta_with_the_proxy_sets_the_proxy_variables() -> None:
+    from agentbox.applications.private_network import PastaNetwork
+
+    env = PastaNetwork(_PastaMachine(), proxy=True).container_env({"A": "1"})
+    assert env["HTTPS_PROXY"] == "http://127.0.0.1:3128" and env["A"] == "1"
