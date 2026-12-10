@@ -160,3 +160,25 @@ def test_hooks_copy_per_host() -> None:
     assert clone.sif_dir == "/s" and clone is not hooks
     with pytest.raises(ValueError):
         StockSandboxHooks()
+
+
+async def test_pasta_network_option(sifs: Path) -> None:
+    class FakePasta(FakeNetwork):
+        def __init__(self, machine: Any, *, proxy: bool) -> None:
+            super().__init__(machine)
+            self.proxy = proxy
+
+    with pytest.raises(ValueError, match="network must be"):
+        StockSandboxHooks(sif_dir=str(sifs), network="slirp")
+    with patch.object(_stock_hooks, "PastaNetwork", FakePasta):
+        hooks = StockSandboxHooks(sif_dir=str(sifs), network="pasta+proxy")
+        machine = FakeMachine()
+        await hooks.setup_host(machine)  # type: ignore[arg-type]
+        (network,) = FakeNetwork.instances
+        assert isinstance(network, FakePasta) and network.proxy and network.started
+        result = await hooks.prepare(machine, ContainerSpec(image=IMAGE))  # type: ignore[arg-type]
+        assert result.info["network"] == "pasta+proxy"
+    plain = StockSandboxHooks(sif_dir=str(sifs))
+    await plain.setup_host(machine)  # type: ignore[arg-type]
+    result = await plain.prepare(machine, ContainerSpec(image=IMAGE))  # type: ignore[arg-type]
+    assert result.info["network"] == "proxy"

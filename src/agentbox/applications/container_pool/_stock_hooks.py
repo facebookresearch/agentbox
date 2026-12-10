@@ -29,7 +29,7 @@ from pathlib import Path
 from agentbox import ApptainerOptions, Container, Machine
 from agentbox.applications.container_pool._service import ContainerPlan, ProvisionHooks
 from agentbox.applications.container_pool._types import ContainerSpec
-from agentbox.applications.private_network import PrivateNetwork
+from agentbox.applications.private_network import PastaNetwork, PrivateNetwork
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +60,12 @@ class StockSandboxHooks(ProvisionHooks):
         require_sif: Fail instead of pulling when an image's SIF is missing.
         overlay_root: Node-local directory for per-container writable overlays.
         private_network: Give each container its own network namespace.
+        network: How private networks reach out: ``"proxy"`` (a forward proxy
+            on the host, :class:`PrivateNetwork`), ``"pasta"`` (prototype:
+            direct connectivity from pasta, :class:`PastaNetwork`) or
+            ``"pasta+proxy"`` (both: proxy-aware tools use the proxy). Reported
+            to clients in ``ContainerRef.info["network"]`` (``"host"`` without
+            a private network).
         fakeroot: Run containers with ``--fakeroot``.
     """
 
@@ -70,10 +76,16 @@ class StockSandboxHooks(ProvisionHooks):
         require_sif: bool = True,
         overlay_root: str = "/tmp/agentbox-overlays",
         private_network: bool = True,
+        network: str = "proxy",
         fakeroot: bool = True,
     ) -> None:
         if require_sif and not sif_dir:
             raise ValueError("require_sif needs sif_dir")
+        if network not in ("proxy", "pasta", "pasta+proxy"):
+            raise ValueError(
+                f"network must be proxy, pasta or pasta+proxy: {network!r}"
+            )
+        self.network = network
         self.sif_dir = sif_dir
         self.require_sif = require_sif
         self.overlay_root = overlay_root
@@ -81,7 +93,7 @@ class StockSandboxHooks(ProvisionHooks):
         self.fakeroot = fakeroot
         self._arch = ""
         self._overlays = ""
-        self._network: PrivateNetwork | None = None
+        self._network: PrivateNetwork | PastaNetwork | None = None
 
     @staticmethod
     def sif_path(sif_dir: str | os.PathLike[str], arch: str, image: str) -> Path:
@@ -98,7 +110,11 @@ class StockSandboxHooks(ProvisionHooks):
     async def setup_host(self, machine: Machine) -> None:
         self._arch = (await machine.arun(["uname", "-m"], check=True)).stdout.strip()
         if self.private_network:
-            network = PrivateNetwork(machine)
+            network: PrivateNetwork | PastaNetwork
+            if self.network == "proxy":
+                network = PrivateNetwork(machine)
+            else:
+                network = PastaNetwork(machine, proxy=self.network == "pasta+proxy")
             await network.__aenter__()
             self._network = network
         # One overlay directory per service and host, removed in teardown_host.
@@ -128,7 +144,10 @@ class StockSandboxHooks(ProvisionHooks):
             options=options,
             env=env,
             workdir=spec.workdir or workdir or "/",
-            info={"image_path": image},
+            info={
+                "image_path": image,
+                "network": self.network if self.private_network else "host",
+            },
             state={"overlay": overlay},
         )
 

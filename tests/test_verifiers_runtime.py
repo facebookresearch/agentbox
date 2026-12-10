@@ -421,7 +421,13 @@ def test_the_relay_is_replaced_only_for_agentbox_runtimes(monkeypatch: Any) -> N
     # Tool server and restored relays need memory snapshots: never on AgentBox.
     assert rollout.Relay(box, "t", direct=True) == "relay"
     assert rollout.Relay(box, "t", running={"pid": 1}) == "relay"
-    assert len(calls) == 3
+    # Boxes with direct connectivity run the relay itself.
+    for network in ("pasta", "pasta+proxy", "host"):
+        backend = make_backend()
+        backend._ref = SimpleNamespace(info={"network": network})  # type: ignore[assignment]
+        direct = SimpleNamespace(backend=backend, host_url=lambda url: url)
+        assert rollout.Relay(direct, "t") == "relay"
+    assert len(calls) == 6
 
 
 async def test_the_direct_route_hands_out_the_upstream_url() -> None:

@@ -12,19 +12,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Rollouts on AgentBox boxes skip Verifiers' in-box relay.
+"""Rollouts on AgentBox boxes behind a proxy skip Verifiers' in-box relay.
 
 Verifiers 0.5.0 starts a relay in every remote box: the harness calls the relay
-on the box's ``127.0.0.1``, and the relay forwards to the interception server.
-On AgentBox boxes it can't work: it is started as a background process, which
-:class:`~agentbox.applications.verifiers_runtime.AgentBoxBackend` can't start,
-and it forwards with plain ``http.client``, which ignores ``HTTP(S)_PROXY``, the
-only way out of a box with a private network. Verifiers has no setting to turn
-it off, so :func:`install` replaces ``verifiers.v1.rollout.Relay`` with a
-factory that gives rollouts on AgentBox boxes a :class:`_DirectRoute` instead:
-the harness then calls the interception server's URL itself (through the box's
-proxy, if it has one), as with Verifiers 0.4.1. Rollouts on other runtimes keep
-the relay.
+on the box's ``127.0.0.1``, and the relay forwards to the interception server
+with plain ``http.client``, which ignores ``HTTP(S)_PROXY``, the only way out of
+a box on a proxy network
+(:class:`~agentbox.applications.private_network.PrivateNetwork`). Verifiers has
+no setting to turn it off, so :func:`install` replaces
+``verifiers.v1.rollout.Relay`` with a factory that gives those rollouts a
+:class:`_DirectRoute` instead: the harness then calls the interception server's
+URL itself, through the box's proxy, as with Verifiers 0.4.1. Rollouts on other
+runtimes keep the relay, and so do AgentBox boxes whose network reaches the
+server directly (``ContainerRef.info["network"]`` ``pasta``, ``pasta+proxy`` or
+``host``): ``AgentBoxBackend.run_background`` starts it as a detached process.
 
 ``AgentBoxBackend.__init__`` installs it, so it is in place before any rollout
 on an AgentBox box creates its relay.
@@ -37,6 +38,10 @@ import logging
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+# Networks (``ContainerRef.info["network"]``) in which the relay reaches the
+# interception server by itself.
+_DIRECT = ("pasta", "pasta+proxy", "host")
 
 # The Verifiers version the stand-in was checked against.
 CHECKED_VERSION = "0.5.0"
@@ -108,10 +113,15 @@ def install() -> None:
     from agentbox.applications.verifiers_runtime._backend import AgentBoxBackend
 
     def relay(runtime: Any, *args: Any, **kwargs: Any) -> Any:
+        # Boxes with direct connectivity (pasta, or the host's network) run the
+        # relay: it starts as a background process and dials the server itself.
+        backend = getattr(runtime, "backend", None)
+        ref = backend.ref if isinstance(backend, AgentBoxBackend) else None
+        network = ref.info.get("network") if ref is not None else None
+        behind_proxy = isinstance(backend, AgentBoxBackend) and network not in _DIRECT
         # Tool server relays (direct=True) and restored relays (running=) need
         # memory snapshots, which AgentBox boxes never take.
-        agentbox = isinstance(getattr(runtime, "backend", None), AgentBoxBackend)
-        if agentbox and not kwargs.get("direct") and kwargs.get("running") is None:
+        if behind_proxy and not kwargs.get("direct") and kwargs.get("running") is None:
             if not _used:
                 _used.append(True)
                 logger.info(

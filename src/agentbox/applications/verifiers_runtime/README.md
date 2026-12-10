@@ -32,16 +32,19 @@ Commands run in the task's working directory if Verifiers gives one, else in
 the one the pool gives the box.
 
 Model traffic: Verifiers 0.5.0 starts a relay in each remote box and points
-the harness at it; on AgentBox boxes this runtime skips it (it replaces
+the harness at it. The relay forwards with plain `http.client`, which ignores
+`HTTP(S)_PROXY`, so it can't leave a box whose only way out is a proxy (the
+stock hooks' default `network="proxy"`, or boxes whose pool reports no
+network). On those boxes this runtime skips it (it replaces
 `verifiers.v1.rollout.Relay` for runtimes whose backend is `AgentBoxBackend`;
 others keep the relay), and the harness calls the interception server's URL
-itself, as with Verifiers 0.4.1. In a box with a private network that traffic
-goes through the box's proxy. Why: the relay is a background process, which
-this runtime can't start, and it ignores `HTTP(S)_PROXY`. Lost: following an
+itself through the box's proxy, as with Verifiers 0.4.1. Lost: following an
 interception server that moves to a new tunnel (the rollout fails instead);
-see [`_relay.py`](_relay.py).
+see [`_relay.py`](_relay.py). Boxes whose network reaches the server directly
+(`network="pasta"` or `"pasta+proxy"`, or no private network) keep the relay,
+which the runtime starts as a detached background process.
 
-Limits: no streaming `exec` or background processes (Terminus and Harbor
-grading don't need them); no memory snapshots, so Verifiers turns its rollout
-checkpoints off for this runtime (and logs that once); the box's output is
-decoded leniently, as Verifiers' own backends do.
+Limits: no streaming `exec` (Terminus and Harbor grading don't need it;
+background processes start detached); no memory snapshots, so Verifiers turns
+its rollout checkpoints off for this runtime (and logs that once); the box's
+output is decoded leniently, as Verifiers' own backends do.
