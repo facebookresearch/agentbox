@@ -32,13 +32,19 @@ Commands run in the task's working directory if Verifiers gives one, else in
 the one the pool gives the box.
 
 Model traffic: Verifiers 0.5.0 starts a relay in each remote box and points
-the harness at it; on AgentBox boxes this runtime skips it (it replaces
-`verifiers.v1.rollout.Relay` for runtimes whose backend is `AgentBoxBackend`;
-others keep the relay), and the harness calls the interception server's URL
-itself, as with Verifiers 0.4.1. In a box with a private network that traffic
-goes through the box's proxy. Why: the relay ignores `HTTP(S)_PROXY`. Lost:
-following an interception server that moves to a new tunnel (the rollout fails
-instead); see [`_relay.py`](_relay.py).
+the harness at it; the relay forwards to the interception server. This runtime
+starts it as a detached background process. The relay ignores `HTTP(S)_PROXY`,
+so `AgentBoxBackend` swaps the relay program Verifiers uploads
+(`verifiers.v1.interception.relay.RELAY_SOURCE`) for a copy whose upstream
+connection honors `HTTP(S)_PROXY` and `NO_PROXY`: in a box with a private
+network it tunnels to the server through the box's proxy (`CONNECT`); without
+proxy variables it is the stock relay. The swap applies to every relay in the
+process (other runtimes' sandboxes that set proxy variables too). With
+`PrivateNetwork(upstream=...)`, the upstream proxy must allow `CONNECT` to the
+interception server's port (Squid-like proxies allow only 443 by default), and
+the interception host must not be a loopback address. An agent's
+`pkill -f python` also kills the relay; the harness's error is kept for those
+rollouts instead of Verifiers' "the relay exited". See [`_relay.py`](_relay.py).
 
 Limits: no streaming `exec` (Terminus and Harbor grading don't need it;
 background processes start detached); no memory snapshots, so Verifiers turns
