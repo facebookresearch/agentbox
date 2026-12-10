@@ -75,6 +75,11 @@ with Container(machine, image="docker://python:3.12-slim", options=options) as b
     print(f"Allocation exited with code {result.returncode}")
 ```
 
+A process killed at the memory cap just exits with `SIGKILL` (code -9), like
+one killed for any other reason. `box.memory_events()` returns the container
+cgroup's `memory.events` counters; its `oom_kill` count tells them apart
+(empty for a container without limits, which has no cgroup of its own).
+
 ## Files
 
 `upload` and `download` move files and directories through a private,

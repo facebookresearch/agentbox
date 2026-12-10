@@ -672,6 +672,20 @@ class ContainerPool:
             raise ServiceFailure("not_found", f"container {lease_id} was released")
         return result
 
+    async def memory_events(self, lease_id: str) -> dict[str, int]:
+        """The memory event counters of a container's cgroup (``{}`` without one)."""
+        container = self._running(lease_id).container
+        read = getattr(container, "amemory_events", None)
+        if read is None:  # a container factory's own container type
+            return {}
+        try:
+            events = await asyncio.wait_for(read(), _HOOK_TIMEOUT)
+        except Exception as error:
+            raise ServiceFailure(
+                "internal", f"reading memory events failed: {error}"
+            ) from None
+        return dict(events)
+
     async def read_file(self, lease_id: str, path: str, max_bytes: int | None) -> bytes:
         """Return the contents of *path*, at most *max_bytes* of it."""
         limit = self.config.max_output_bytes

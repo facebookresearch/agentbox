@@ -128,6 +128,9 @@ class FakeContainer:
         if self.labels.get("fail_start"):
             raise RuntimeError("bad image")
 
+    async def amemory_events(self) -> dict[str, int]:
+        return {"oom": 1, "oom_kill": int(self.labels.get("oom_kills", "0"))}
+
     async def arun(self, argv: list[str], **kwargs: Any) -> CompletedProcess[bytes]:
         if self.error is not None:
             raise self.error
@@ -530,6 +533,17 @@ async def test_http_commands(
     assert [r.stdout for r in results] == [f"{i}\n" for i in range(20)]
     service.config.max_output_bytes = 2
     assert (await ref.arun(["printf", "a\\303\\251"])).stdout == "a�"  # cut inside é
+
+
+async def test_http_memory_events(
+    served: tuple[ContainerPool, ContainerPoolClient],
+) -> None:
+    _, client = served
+    ref = await client.aacquire_container(spec(labels={"oom_kills": "2"}))
+    assert await ref.amemory_events() == {"oom": 1, "oom_kill": 2}
+    await client.arelease_container(ref)
+    with pytest.raises(ContainerUnavailableError):
+        await ref.amemory_events()
 
 
 async def test_http_files(

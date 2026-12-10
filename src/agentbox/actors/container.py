@@ -494,6 +494,32 @@ def _build_start_cmd(
     return cmd
 
 
+_CGROUP_MOUNT = "/sys/fs/cgroup"
+
+
+def _read_memory_events(cgroup: str) -> dict[str, int]:
+    """The ``memory.events`` counters of *cgroup* (a cgroup v2 directory);
+    empty if they can't be read (e.g. the cgroup is gone)."""
+    try:
+        with open(os.path.join(cgroup, "memory.events")) as f:
+            pairs = [line.split() for line in f if line.strip()]
+        return {key: int(value) for key, value in pairs}
+    except (OSError, ValueError):
+        return {}
+
+
+def _process_cgroup(pid: int) -> str | None:
+    """The cgroup v2 directory of process *pid*, or ``None``."""
+    try:
+        with open(f"/proc/{pid}/cgroup") as f:
+            for line in f:
+                if line.startswith("0::/"):
+                    return os.path.join(_CGROUP_MOUNT, line[4:].strip())
+    except OSError:
+        pass
+    return None
+
+
 class _ContainerActor(Actor):
     """Monarch actor that manages an Apptainer instance on a remote compute node.
 
@@ -771,6 +797,34 @@ class _ContainerActor(Actor):
             return any(inst.get("instance") == name for inst in instances)
         except (_sp.CalledProcessError, _json.JSONDecodeError):
             return False
+
+    @endpoint
+    def memory_events(
+        self, cgroup: str | None, name: str, apptainer_config_path: str | None = None
+    ) -> dict[str, int]:
+        """The ``memory.events`` counters of a container's own cgroup: *cgroup*
+        (delegated limits) or, without it, the cgroup of the named instance's
+        process (Apptainer's native limits). Empty if neither can be read."""
+        import json as _json
+        import subprocess as _sp
+
+        if cgroup is None:
+            try:
+                result = _sp.run(
+                    _apptainer_command(
+                        "instance", "list", "--json", config_path=apptainer_config_path
+                    ),
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    env=self._launcher_env,
+                )
+                instances = _json.loads(result.stdout).get("instances") or []
+            except (_sp.CalledProcessError, _json.JSONDecodeError):
+                return {}
+            pids = [i.get("pid") for i in instances if i.get("instance") == name]
+            cgroup = _process_cgroup(int(pids[0])) if pids and pids[0] else None
+        return _read_memory_events(cgroup) if cgroup else {}
 
     @endpoint
     def create_staging_dir(self, prefix: str) -> str:
@@ -1191,6 +1245,35 @@ class Container(ExecutionTarget):
             actor.is_running.choose(
                 self._instance_name, self._apptainer_config_path
             ).get()
+        )
+
+    def memory_events(self) -> dict[str, int]:
+        """The kernel's memory event counters of this container's cgroup.
+
+        Its cgroup v2 ``memory.events``, e.g. ``{"max": 40, "oom": 2,
+        "oom_kill": 2, ...}``: ``oom_kill`` counts the container's processes
+        the OOM killer killed, e.g. at its memory cap. Empty for a container
+        without CPU or memory limits (it has no cgroup of its own) and once it
+        has stopped.
+        """
+        if not self._limit_args or not self._running:
+            return {}
+        actor = self._ensure_actor()
+        return dict(
+            actor.memory_events.choose(
+                self._cgroup_path, self._instance_name, self._apptainer_config_path
+            ).get()
+        )
+
+    async def amemory_events(self) -> dict[str, int]:
+        """Async-native counterpart of :meth:`memory_events`."""
+        if not self._limit_args or not self._running:
+            return {}
+        actor = self._ensure_actor()
+        return dict(
+            await actor.memory_events.choose(
+                self._cgroup_path, self._instance_name, self._apptainer_config_path
+            )
         )
 
     # Files cross the container boundary through the staging directory, which

@@ -38,6 +38,9 @@ whose answer is lost can be undone by id.
   the command and forgets its result.
 * ``PUT /v1/containers/{id}/files?path=``: the file's bytes; 204.
 * ``GET /v1/containers/{id}/files?path=&max_bytes=``: 200, the file's bytes.
+* ``GET /v1/containers/{id}/memory_events``: 200, the counters of the
+  container's cgroup ``memory.events`` (e.g. ``{"oom_kill": 1, ...}``; ``{}``
+  without CPU or memory limits).
 * ``GET /v1/status``: 200, a :class:`ContainerPoolStatus` as JSON.
 
 Command ``env`` adds to the container's environment, and ``cwd`` defaults to
@@ -251,6 +254,9 @@ def make_app(service: ContainerPool, token: str) -> web.Application:
         )
         return web.Response(body=data, content_type="application/octet-stream")
 
+    async def memory_events(request: web.Request) -> web.Response:
+        return web.json_response(await service.memory_events(container_id(request)))
+
     async def status(request: web.Request) -> web.Response:
         return web.json_response(service.status().to_json())
 
@@ -261,5 +267,6 @@ def make_app(service: ContainerPool, token: str) -> web.Application:
     app.router.add_delete("/v1/containers/{id}/exec/{exec_id}", kill_exec)
     app.router.add_put("/v1/containers/{id}/files", write_file)
     app.router.add_get("/v1/containers/{id}/files", read_file)
+    app.router.add_get("/v1/containers/{id}/memory_events", memory_events)
     app.router.add_get("/v1/status", status)
     return app
