@@ -85,7 +85,8 @@ sandboxes; its docstring says how to size the pool for it.
 
 ## Known limits
 
-- No egress filtering yet (see the [private network README](../../../src/agentbox/applications/private_network/README.md)).
+- Egress filtering is minimal: the proxy refuses only loopback and cloud metadata
+  destinations (see the [private network README](../../../src/agentbox/applications/private_network/README.md)).
 - No per-box memory or CPU limit in this version.
 - Every sandbox command goes through the one service process; very large runs may
   need the service's planned per-host sharding.
