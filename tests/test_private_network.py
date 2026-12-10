@@ -17,7 +17,7 @@
 The proxy, the service and the fd hand-off run for real on loopback. The
 namespace helper skips ``setns`` for namespaces that are already its own, so
 attaching to a process on this host runs the whole helper except the namespace
-join, which needs a real container.
+join; ``ci/ci_private_network_smoketest.py`` covers that with real containers.
 """
 
 from __future__ import annotations
