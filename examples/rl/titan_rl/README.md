@@ -72,6 +72,9 @@ sandboxes; its docstring says how to size the pool for it.
   `AGENTBOX_BIND_TO=::` when submitting so Monarch's workers listen on IPv6
   too; otherwise the controller can't reach them (`endpoint proc query timed
   out`).
+- Settings the job's steps need at your site (e.g. a Slurm plugin's opt-in)
+  go in `AGENTBOX_LAUNCHER_ENV=NAME=VALUE[,NAME=VALUE...]`: the recipes add them
+  to the environment TitanRL's launcher exports to the job's hosts.
 - Egress is a domain allowlist and only the submitting uid gets it; boxes run as
   root via `--fakeroot` (mapped to the user).
 

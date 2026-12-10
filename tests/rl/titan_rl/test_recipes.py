@@ -59,6 +59,16 @@ def test_bind_to_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.launcher.bind_to == "::"
 
 
+def test_launcher_env_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENTBOX_LAUNCHER_ENV", "SITE_OPT_IN=1, B=x=y")
+    for name in RECIPES:
+        env = getattr(recipes, name)().launcher.env
+        assert env["SITE_OPT_IN"] == "1" and env["B"] == "x=y"
+    monkeypatch.setenv("AGENTBOX_LAUNCHER_ENV", "NOVALUE")
+    with pytest.raises(ValueError, match="AGENTBOX_LAUNCHER_ENV"):
+        recipes.rl_grpo_qwen35_9b_terminal_bench_agentbox_standalone_slurm()
+
+
 def test_standalone_needs_a_service_file(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AGENTBOX_CONTAINER_POOL_FILE")
     with pytest.raises(ValueError, match="AGENTBOX_CONTAINER_POOL_FILE"):
