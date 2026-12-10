@@ -13,7 +13,7 @@
 # limitations under the License.
 
 
-"""An AgentBox runtime for Verifiers 0.4.1: each runtime is a container leased from a pool.
+"""An AgentBox runtime for Verifiers 0.5.0: each runtime is a container leased from a pool.
 
 Verifiers runs an environment's agent and grader in a runtime ("box") and
 loads third-party runtimes by dotted path, so swapping ``vf.DockerConfig()``
@@ -31,9 +31,10 @@ the environment, taskset, harness and grading stay stock. Per rollout,
 The pool's URL and token come from the service file named by
 ``$AGENTBOX_CONTAINER_POOL_FILE`` (or ``$AGENTBOX_CONTAINER_POOL_URL`` and
 ``$AGENTBOX_CONTAINER_POOL_TOKEN``); they are never stored in the runtime
-config, which Verifiers copies into traces.
+config, which Verifiers copies into traces. Rollouts on these boxes skip
+Verifiers' in-box relay; see ``_relay.py``.
 
-Verifiers is not an AgentBox dependency; this module needs ``verifiers==0.4.1``
+Verifiers is not an AgentBox dependency; this module needs ``verifiers==0.5.0``
 installed.
 """
 
@@ -48,6 +49,7 @@ from agentbox.applications.container_pool import (
     ContainerRef,
     ContainerSpec,
 )
+from agentbox.applications.verifiers_runtime import _relay
 from verifiers.v1.configs.runtime import CustomRuntimeConfig
 from verifiers.v1.runtimes.backends.custom import CustomRuntimeInfo
 from verifiers.v1.runtimes.base import ProgramResult, RuntimeBackend
@@ -117,6 +119,7 @@ class AgentBoxBackend(RuntimeBackend):
     is_local = False
 
     def __init__(self, config: AgentBoxRuntimeConfig, name: str | None = None) -> None:
+        _relay.install()  # before this box's rollout creates its relay
         super().__init__(name)
         self.config = config
         self.info = CustomRuntimeInfo(**config.model_dump())
@@ -180,7 +183,7 @@ class AgentBoxBackend(RuntimeBackend):
     async def exec(self, runtime: Runtime, argv: list[str], env: dict[str, str]):  # type: ignore[no-untyped-def]
         raise NotImplementedError(
             "AgentBoxBackend has no streaming exec; Terminus and Harbor grading "
-            "don't need it"
+            "don't need it, and rollouts on it skip Verifiers' in-box relay"
         )
 
     async def write(self, runtime: Runtime, path: str, data: bytes) -> None:

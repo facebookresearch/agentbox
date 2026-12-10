@@ -18,7 +18,7 @@
 A synthetic TerminalBench-style task (``python:3.12-slim``) runs its reference
 solution through :class:`~agentbox.applications.verifiers_runtime.AgentBoxBackend`
 on a container pool in this process with ``StockContainerHooks``, and Verifiers'
-Harbor grading must score it 1.0. Needs Verifiers 0.4.1, Harbor, and Apptainer
+Harbor grading must score it 1.0. Needs Verifiers 0.5.0, Harbor, and Apptainer
 with ``--fakeroot`` (skipped without them).
 """
 
