@@ -127,6 +127,7 @@ def test_parse_name_foreign_returns_none():
 def test_internal_droppable_allowlist():
     assert is_internal_droppable("log_forwarder-r4u2gLYUUeW")
     assert is_internal_droppable("logger-xAaF2vgKqqU")
+    assert is_internal_droppable("log_level-EvSpwSDH8tG")
     assert not is_internal_droppable("agentbox_worker_h1-sfx")
     assert not is_internal_droppable("random-mesh")
     assert not is_internal_droppable(None)

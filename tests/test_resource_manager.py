@@ -618,10 +618,34 @@ class TestSupervision:
         assert result is True
         assert slot_key not in mgr._available
 
-    def test_supervise_unknown_mesh_returns_false(self):
+    def test_supervise_drops_monarch_internal_mesh(self):
+        # Monarch's log-level setter on a heartbeat host fails when the worker
+        # dies; the coordinator must survive it.
         mgr, _ = _make_manager(["node-001"])
 
-        result = mgr.__supervise__(FakeMeshFailure("unknown_mesh_xyz"))
+        result = mgr.__supervise__(FakeMeshFailure("log_level-EvSpwSDH8tG"))
+
+        assert result is True
+        assert len(mgr._available) == 1  # the heartbeat failure evicts, not this
+
+    def test_supervise_drops_fault_of_retired_heartbeat(self):
+        # The client's fault hook can report a dead worker before the
+        # coordinator sees its own heartbeat fail; that later fault is handled.
+        mgr, _ = _make_manager(["node-001", "node-002"])
+        slot_key = mgr._available[0]
+        mesh_name = make_name("heartbeat", slot_key)
+        mgr._mesh_name_to_slot[mesh_name] = slot_key
+        run_endpoint(mgr, "report_failure", slot_key, "worker connection lost")
+
+        assert mgr.__supervise__(FakeMeshFailure(mesh_name + "-RaNd42")) is True
+
+    @pytest.mark.parametrize(
+        "mesh_name", ["unknown_mesh_xyz", f"{make_name('worker', 'h1')}-sfx"]
+    )
+    def test_supervise_unknown_mesh_returns_false(self, mesh_name):
+        mgr, _ = _make_manager(["node-001"])
+
+        result = mgr.__supervise__(FakeMeshFailure(mesh_name))
 
         assert result is False
         assert len(mgr._available) == 1  # unchanged
