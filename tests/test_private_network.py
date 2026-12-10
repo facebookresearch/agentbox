@@ -24,12 +24,14 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import ipaddress
 import os
 import shutil
 import socket
 import struct
 import subprocess
 import sys
+import time
 
 import pytest
 from agentbox import ApptainerOptions
@@ -352,6 +354,236 @@ class TestService:
             assert await _status(service.port, request) == b"HTTP/1.1 502 Bad Gateway"
         finally:
             service.detach("box")
+
+
+def _dns_query(name: str, qtype: int = 1, ident: int = 7) -> bytes:
+    labels = b"".join(bytes([len(p)]) + p.encode() for p in name.split("."))
+    header = struct.pack("!HHHHHH", ident, 0x0100, 1, 0, 0, 0)
+    return header + labels + b"\0" + struct.pack("!HH", qtype, 1)
+
+
+def _dns_reply(response: bytes | None) -> tuple[int, int, list[str]]:
+    """Return the id, result code and IPv4 answers of a response to one of
+    :func:`_dns_query`'s queries."""
+    assert response is not None
+    ident, flags, _, count = struct.unpack("!HHHH", response[:8])
+    assert flags & 0x8000  # a response
+    answers = response[len(response) - 16 * count :]
+    addresses = [
+        socket.inet_ntoa(answers[i + 12 : i + 16]) for i in range(0, len(answers), 16)
+    ]
+    return ident, flags & 0xF, addresses
+
+
+class TestFakeDns:
+    async def test_names_get_addresses_that_map_back(self) -> None:
+        dns = svc.FakeDns(check=False)
+        ident, rcode, (address,) = _dns_reply(await dns.answer(_dns_query("Pypi.ORG")))
+        assert (ident, rcode) == (7, 0)
+        assert dns.owns(address) and dns.name(address) == "pypi.org"
+        assert _dns_reply(await dns.answer(_dns_query("pypi.org")))[2] == [address]
+        other = _dns_reply(await dns.answer(_dns_query("github.com")))[2]
+        assert other != [address]
+        assert dns.name("10.0.0.1") is None and not dns.owns("10.0.0.1")
+
+    async def test_other_types_get_an_empty_answer(self) -> None:
+        dns = svc.FakeDns(check=False)
+        reply = _dns_reply(await dns.answer(_dns_query("pypi.org", qtype=28)))
+        assert reply == (7, 0, [])
+
+    async def test_checked_names_that_dont_resolve_are_nxdomain(
+        self, monkeypatch
+    ) -> None:
+        def getaddrinfo(host, *args, **kwargs):
+            if host == "missing.example":
+                raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+            raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure")
+
+        monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+        dns = svc.FakeDns(check=True)
+        assert _dns_reply(await dns.answer(_dns_query("missing.example")))[1] == 3
+        assert _dns_reply(await dns.answer(_dns_query("flaky.example")))[1] == 2
+        unchecked = svc.FakeDns(check=False)  # e.g. behind an upstream proxy
+        assert _dns_reply(await unchecked.answer(_dns_query("missing.example")))[2]
+
+    def test_the_oldest_names_lose_their_addresses_when_they_run_out(self) -> None:
+        dns = svc.FakeDns(check=False, network=ipaddress.IPv4Network("10.9.0.0/29"))
+        first = [dns.address(f"n{i}") for i in range(6)]  # 6 usable addresses
+        assert len(set(first)) == 6
+        assert dns.address("n7") == first[0]
+        assert dns.name(first[0]) == "n7"
+        assert dns.address("n1") == first[1]  # the others keep theirs
+
+    @pytest.mark.parametrize(
+        ("query", "rcode"),
+        [
+            (b"\0\1", None),  # too short
+            (_dns_query("a.b")[:2] + b"\x81\x80" + _dns_query("a.b")[4:], None),
+            (_dns_query("a.b")[:4] + b"\0\2" + _dns_query("a.b")[6:], 4),
+            (_dns_query("a.b")[:12] + b"\xc0\x0c\0\1\0\1", 4),  # compressed name
+            (_dns_query("a.b")[:-3], 4),  # truncated question
+            (_dns_query("a.b")[:2] + b"\x28\0" + _dns_query("a.b")[4:], 4),  # update
+        ],
+    )
+    async def test_malformed_queries(self, query, rcode) -> None:
+        response = await svc.FakeDns(check=False).answer(query)
+        if rcode is None:
+            assert response is None
+        else:
+            assert response is not None and response[3] & 0xF == rcode
+
+
+async def _redirected(service: svc.Service, monkeypatch, destination) -> socket.socket:
+    """Hand *service* a connection as if redirected from *destination*;
+    return the client's end."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:  # TCP, for resets
+        client = socket.create_connection(listener.getsockname())
+        server, _ = listener.accept()
+    monkeypatch.setattr(svc, "original_destination", lambda sock: destination)
+    client.setblocking(False)
+    task = asyncio.get_running_loop().create_task(service._handle_redirected(server))
+    _redirected.tasks.add(task)  # type: ignore[attr-defined]
+    task.add_done_callback(_redirected.tasks.discard)  # type: ignore[attr-defined]
+    return client
+
+
+_redirected.tasks = set()  # type: ignore[attr-defined]
+
+
+async def _exchange(client: socket.socket, payload: bytes) -> bytes:
+    """Send *payload* and end the stream; return what comes back until EOF."""
+    loop = asyncio.get_running_loop()
+    with client:
+        await loop.sock_sendall(client, payload)
+        client.shutdown(socket.SHUT_WR)
+        received = b""
+        while data := await asyncio.wait_for(loop.sock_recv(client, 65536), 10):
+            received += data
+        return received
+
+
+class TestRedirected:
+    async def test_a_name_address_reaches_the_name(
+        self, monkeypatch, echo_port
+    ) -> None:
+        service = svc.Service(proxy=svc.ForwardProxy(_allow_all))
+        address = service.dns.address("localhost")
+        client = await _redirected(service, monkeypatch, (address, echo_port))
+        assert await _exchange(client, b"ping") == b"ping"
+
+    async def test_other_addresses_are_reached_directly(
+        self, monkeypatch, echo_port
+    ) -> None:
+        service = svc.Service(proxy=svc.ForwardProxy(_allow_all))
+        client = await _redirected(service, monkeypatch, ("127.0.0.1", echo_port))
+        assert await _exchange(client, b"ping") == b"ping"
+
+    @pytest.mark.parametrize("case", ["unknown address", "policy", "bad port"])
+    async def test_failures_reset_the_client(self, monkeypatch, case) -> None:
+        service = svc.Service()  # the default policy refuses loopback
+        destination = {
+            "unknown address": ("198.18.0.99", 443),
+            "policy": (service.dns.address("localhost"), 443),
+            "bad port": ("192.0.2.1", 0),
+        }[case]
+        client = await _redirected(service, monkeypatch, destination)
+        with pytest.raises(ConnectionResetError):
+            await _exchange(client, b"ping")
+
+    async def test_upstream_mode_tunnels_through_the_proxy(
+        self, monkeypatch, serve, echo_port
+    ) -> None:
+        upstream = await serve(svc.ForwardProxy(_allow_all).handle)
+        proxy = svc.ForwardProxy(upstream=("127.0.0.1", upstream))
+        service = svc.Service(proxy=proxy)
+        assert not service.dns.check  # the upstream proxy resolves names
+        address = service.dns.address("localhost")
+        client = await _redirected(service, monkeypatch, (address, echo_port))
+        assert await _exchange(client, b"ping") == b"ping"
+        # An upstream proxy that refuses (its default policy refuses loopback).
+        proxy.upstream = ("127.0.0.1", await serve(svc.ForwardProxy().handle))
+        client = await _redirected(service, monkeypatch, (address, echo_port))
+        with pytest.raises(ConnectionResetError):
+            await _exchange(client, b"ping")
+
+
+# Runs in the namespace: resolve a name through some DNS server, connect to its
+# address, and check that other UDP is refused.
+_NAMESPACE_CLIENT = r"""
+import socket, struct, sys
+port = int(sys.argv[1])
+query = struct.pack("!HHHHHH", 9, 0x0100, 1, 0, 0, 0) + b"\x09localhost\0\0\1\0\1"
+dns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+dns.settimeout(5)
+dns.sendto(query, ("192.0.2.53", 53))
+address = socket.inet_ntoa(dns.recv(512)[-4:])
+with socket.create_connection((address, port), timeout=5) as conn:
+    conn.sendall(b"through")
+    conn.shutdown(socket.SHUT_WR)
+    print(address, conn.recv(100).decode())
+udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+udp.settimeout(5)
+udp.connect(("192.0.2.1", 9))
+try:
+    udp.send(b"x")  # refused in the output path: EPERM
+except PermissionError:
+    print("udp refused")
+"""
+
+
+@pytest.fixture
+def namespace(monkeypatch):
+    """A process in its own user and network namespaces, as in a fakeroot
+    container; skips where unprivileged user namespaces, ``ip`` or ``nft``
+    are unavailable."""
+    monkeypatch.setenv("PATH", f"{os.environ['PATH']}:/usr/sbin:/sbin")
+    for tool in ("unshare", "nsenter", "ip", "nft"):
+        if not shutil.which(tool):
+            pytest.skip(f"needs {tool}")
+    probe = subprocess.run(["unshare", "-rn", "true"], capture_output=True)
+    if probe.returncode != 0:
+        pytest.skip(f"no unprivileged user namespaces: {probe.stderr.decode()}")
+    proc = subprocess.Popen(
+        ["unshare", "-rn", "sh", "-c", "ip link set lo up && exec sleep 60"]
+    )
+    deadline = time.monotonic() + 10
+    while os.readlink(f"/proc/{proc.pid}/ns/net") == os.readlink("/proc/self/ns/net"):
+        assert time.monotonic() < deadline, "unshare did not start"
+        time.sleep(0.01)
+    time.sleep(0.2)  # for lo to come up
+    yield proc.pid
+    proc.kill()
+    proc.wait()
+
+
+class TestTransparentNamespace:
+    async def test_clients_without_proxy_settings_get_out(
+        self, namespace, echo_port
+    ) -> None:
+        service = svc.Service(
+            port=_free_port(), proxy=svc.ForwardProxy(_allow_all), transparent=True
+        )
+        await service.attach("box", pid=namespace)
+        try:
+            client = await asyncio.create_subprocess_exec(
+                "nsenter", "-t", str(namespace), "-U", "-n", "--preserve-credentials",
+                sys.executable, "-I", "-c", _NAMESPACE_CLIENT, str(echo_port),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )  # fmt: skip
+            out, err = await asyncio.wait_for(client.communicate(), 60)
+            assert client.returncode == 0, err.decode()
+            address, echoed, *rest = out.decode().split()
+            assert service.dns.name(address) == "localhost"
+            assert echoed == "through"
+            assert rest == ["udp", "refused"]
+        finally:
+            service.detach("box")
+
+    async def test_the_workers_own_network_is_never_redirected(self) -> None:
+        service = svc.Service(port=_free_port(), transparent=True)
+        with pytest.raises(RuntimeError, match="this host's own network"):
+            await service.attach("box", pid=os.getpid())
+        assert service.boxes == {}
 
 
 @pytest.mark.parametrize(

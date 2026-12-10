@@ -44,6 +44,10 @@ class PrivateNetwork:
             all traffic through instead of connecting from the worker, e.g.
             when the worker reaches the internet only through one. It replaces
             the built-in egress rules.
+        transparent: Also give a way out to clients that ignore the proxy
+            variables: redirect each container's outgoing TCP and DNS to the
+            service (see the README). Needs ``ip`` and ``nft`` on the worker
+            host, and takes ports 3129 and 3053 in each container.
     """
 
     def __init__(
@@ -53,11 +57,13 @@ class PrivateNetwork:
         python: str = "python3",
         port: int = 3128,
         upstream: str | None = None,
+        transparent: bool = False,
     ) -> None:
         self._machine = machine
         self._python = python
         self._port = port
         self._upstream = upstream
+        self._transparent = transparent
         self._dir: str | None = None
         self._log: str | None = None
         self._service: Popen | None = None
@@ -105,6 +111,8 @@ class PrivateNetwork:
             cmd = [self._python, script, "serve", control, "--port", str(self._port)]
             if self._upstream is not None:
                 cmd += ["--upstream", self._upstream]
+            if self._transparent:
+                cmd.append("--transparent")
             # Log to a file: nothing reads the spawned process's pipes.
             log = shlex.quote(self.log_path)
             self._service = self._machine.spawn(
@@ -230,7 +238,9 @@ class PrivateNetwork:
 
     def attach(self, container: Container) -> None:
         """Serve the proxy port inside a started *container*, until
-        :meth:`detach` or the container stops.
+        :meth:`detach` or the container stops. In transparent mode, also
+        redirect its traffic: attach before running anything that needs the
+        network.
 
         Raises:
             RuntimeError: The service is not running or could not attach it;

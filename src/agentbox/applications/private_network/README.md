@@ -37,12 +37,40 @@ If the worker reaches the internet only through a proxy, pass it as
 `PrivateNetwork(machine, upstream="proxy.example:3128")` (plain HTTP, no
 credentials): the service doesn't read the worker's proxy variables.
 
+## Transparent mode
+
+`PrivateNetwork(machine, transparent=True)` also gives a way out to clients
+that ignore the proxy variables: any TCP client, including static binaries,
+ssh, `git@...` and database clients, plus DNS. On `attach`, the same helper
+gives the container a default route over its loopback and nftables rules that
+redirect its outgoing TCP and its DNS queries to two more sockets the service
+serves from outside (the module docstring of
+[`netshim_service.py`](netshim_service.py) has the details). Nothing runs in
+the container and its `resolv.conf` stays as it is.
+
+The service answers DNS queries with addresses from `198.18.0.0/15` that stand
+for the names, so it knows the name behind each connection and reaches it as
+the proxy does: through the same egress rules, or through `upstream=` with a
+`CONNECT` for the name. Proxy-aware clients keep using the proxy.
+
+- Attach before running anything that needs the network: until then, the
+  container has only its loopback.
+- IPv4 TCP and DNS only. DNS answers carry IPv4 addresses only; other UDP
+  (e.g. QUIC, which clients retry over TCP) and IPv6 destinations fail at once
+  (`EPERM`, unreachable). Connections to an IP address are reached by address.
+- Ports 3129 and 3053 are taken in each container, and port 53 on its loopback
+  is redirected too, so a DNS server of its own there isn't reached.
+- Without `upstream=`, names that don't resolve on the worker get `NXDOMAIN`;
+  with it, every name gets an address and unknown ones fail when connecting.
+- Needs `ip` and `nft` on the worker host and nftables NAT in the kernel.
+  Root in the container can remove the rules, which only cuts it off.
+
 ## Limits
 
-- Only clients that honor `HTTP(S)_PROXY` reach the internet (apt, pip, uv,
-  curl, git over https, requests, httpx), not processes that clear or ignore
-  the environment (`sudo`, `env -i`, aiohttp without `trust_env`, Node's
-  `fetch`). No DNS, ssh, `git@...`, databases or UDP.
+- Without transparent mode, only clients that honor `HTTP(S)_PROXY` reach the
+  internet (apt, pip, uv, curl, git over https, requests, httpx), not processes
+  that clear or ignore the environment (`sudo`, `env -i`, aiohttp without
+  `trust_env`, Node's `fetch`). No DNS, ssh, `git@...`, databases or UDP.
 - Not a security boundary: the proxy refuses only loopback, unspecified and
   cloud metadata (e.g. 169.254.169.254) destinations, so containers reach
   anything else the worker can, cluster network included. The rules
