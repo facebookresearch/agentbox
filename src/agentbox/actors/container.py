@@ -38,10 +38,10 @@ from typing import Literal, TYPE_CHECKING
 from agentbox.actors.machine import Machine
 from agentbox.actors.target import ExecutionTarget
 from agentbox.cgroups import (
-    CgroupLimits,
-    MANAGED_LIMIT_FLAGS,
     _CgroupHook,
     _prepare_cgroup_hook,
+    CgroupLimits,
+    MANAGED_LIMIT_FLAGS,
     native_limit_args,
     within_cgroup,
 )
@@ -287,7 +287,11 @@ class ApptainerOptions:
                 raise ValueError("memory_swap must be a non-empty Apptainer size")
             if self.memory is None:
                 raise ValueError("memory_swap requires memory")
-        limits = {"--cpus": self.cpus, "--memory": self.memory, "--memory-swap": self.memory_swap}
+        limits = {
+            "--cpus": self.cpus,
+            "--memory": self.memory,
+            "--memory-swap": self.memory_swap,
+        }
         duplicated = sorted(
             {
                 flag
@@ -536,7 +540,9 @@ class _ContainerActor(Actor):
             # An earlier failed boot left its cgroup busy; retry the removal.
             self._cgroup_hook.cleanup()
         launcher_env = _discover_apptainer_environment()
-        cgroup_hook = _prepare_cgroup_hook(limits, launcher_env or os.environ, start_args)
+        cgroup_hook = _prepare_cgroup_hook(
+            limits, launcher_env or os.environ, start_args
+        )
         self._launcher_env = launcher_env
         self._cgroup_hook = cgroup_hook
         started_at = _time.monotonic()
@@ -637,7 +643,9 @@ class _ContainerActor(Actor):
                     cgroup_hook.cleanup()
                 except OSError:
                     # The hook keeps its path so the next start retries removal.
-                    logger.warning("Could not remove cgroup after boot failure", exc_info=True)
+                    logger.warning(
+                        "Could not remove cgroup after boot failure", exc_info=True
+                    )
         self._instance_running = True
         elapsed = _time.monotonic() - started_at
         logger.info(
@@ -910,7 +918,9 @@ class Container(ExecutionTarget):
             return ""
         (limits,) = self._limit_args
         names = ("cpus", "memory", "memory_swap")
-        rendered = " ".join(f"{n}={v}" for n, v in zip(names, limits, strict=True) if v is not None)
+        rendered = " ".join(
+            f"{n}={v}" for n, v in zip(names, limits, strict=True) if v is not None
+        )
         return f" (resource limits: {rendered}; the worker selects native or delegated)"
 
     def _start_cmd(self, start_args: list[str] | None = None) -> list[str]:
@@ -1151,7 +1161,9 @@ class Container(ExecutionTarget):
     ) -> list[str]:
         """Build the ``apptainer exec`` prefix for this container."""
         if self._limit_args and not self._running:
-            raise RuntimeError("Start the container before running with resource limits")
+            raise RuntimeError(
+                "Start the container before running with resource limits"
+            )
         argv = _build_exec_prefix(
             self._instance_name,
             apptainer_config_path=self._apptainer_config_path,

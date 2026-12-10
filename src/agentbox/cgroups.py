@@ -129,7 +129,9 @@ def delegated_swap_limit(memory: str, memory_swap: str | None) -> str:
         return "max"
     swap = delegated_memory_bytes(memory_swap) - delegated_memory_bytes(memory)
     if swap < 0:
-        raise ValueError("memory_swap must be at least memory, or -1 for unlimited swap")
+        raise ValueError(
+            "memory_swap must be at least memory, or -1 for unlimited swap"
+        )
     return str(swap)
 
 
@@ -138,7 +140,11 @@ def _delegated_parent(required: set[str]) -> Path:
     if sys.platform != "linux":
         raise RuntimeError("Delegated resource limits require Linux cgroup v2")
     member = next(
-        (Path(line[3:]) for line in _PROC_CGROUP.read_text().splitlines() if line.startswith("0::/")),
+        (
+            Path(line[3:])
+            for line in _PROC_CGROUP.read_text().splitlines()
+            if line.startswith("0::/")
+        ),
         None,
     )
     mounts = _cgroup2_mounts()
@@ -177,7 +183,8 @@ def _delegated_parent(required: set[str]) -> Path:
                 continue
             return path
     raise RuntimeError(
-        missing_controllers or "No writable cgroup v2 subtree was delegated to this worker"
+        missing_controllers
+        or "No writable cgroup v2 subtree was delegated to this worker"
     )
 
 
@@ -338,12 +345,21 @@ class _DelegatedCgroupHook(_CgroupHook):
             delegated_memory_bytes(self._memory)
             delegated_swap_limit(self._memory, self._memory_swap)
         native_flags = {
-            "--apply-cgroups", "--blkio-weight", "--blkio-weight-device",
-            "--cpu-shares", "--cpuset-cpus", "--cpuset-mems", *MANAGED_LIMIT_FLAGS,
-            "--memory-reservation", "--oom-kill-disable", "--pids-limit",
+            "--apply-cgroups",
+            "--blkio-weight",
+            "--blkio-weight-device",
+            "--cpu-shares",
+            "--cpuset-cpus",
+            "--cpuset-mems",
+            *MANAGED_LIMIT_FLAGS,
+            "--memory-reservation",
+            "--oom-kill-disable",
+            "--pids-limit",
         }
         if any(arg.split("=", 1)[0] in native_flags for arg in extra_args):
-            raise ValueError("native limit flags cannot be mixed with delegated cgroups")
+            raise ValueError(
+                "native limit flags cannot be mixed with delegated cgroups"
+            )
 
     def prepare(self, env: Mapping[str, str]) -> None:
         """Create and limit the child cgroup on the worker, without systemd."""
@@ -383,6 +399,8 @@ def _prepare_cgroup_hook(
             delegated.validate(start_args)
             delegated.prepare(env)
         except (OSError, RuntimeError, ValueError) as exc:
-            raise RuntimeError(f"{native_error}; delegated limits unavailable: {exc}") from exc
+            raise RuntimeError(
+                f"{native_error}; delegated limits unavailable: {exc}"
+            ) from exc
         return delegated
     return native
