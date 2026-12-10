@@ -77,3 +77,7 @@ jobs:
 
       - name: Fuzz smoke test
         run: python ci/ci_fuzz_smoketest.py
+
+      - name: Private network smoke test
+        run: python ci/ci_private_network_smoketest.py
+        timeout-minutes: 10
