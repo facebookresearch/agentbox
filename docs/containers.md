@@ -65,6 +65,9 @@ process, or let `Container.stop()` tear down the instance).
 To limit networking (e.g., no internet access), a common pattern is to
 use `network="none"` and expose it through a Unix domain socket in a
 bind-mounted directory.
+To give each container its own ports and `localhost` while keeping internet
+access, use the [private network](../src/agentbox/applications/private_network/README.md)
+application.
 
 ## Lifecycle
 

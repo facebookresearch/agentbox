@@ -11,6 +11,7 @@ exceptions, and edge cases.
 | Execution API | `run`, `arun`, `spawn`, `upload`, `download` shared by `Machine` and `Container` | [`actors/target.py`](../src/agentbox/actors/target.py) | [`test_machine.py`](../tests/test_machine.py), [`machine_demo.py`](../examples/machine_demo.py) |
 | Machine | Leased worker host | [`actors/machine.py`](../src/agentbox/actors/machine.py) | [`test_machine.py`](../tests/test_machine.py) |
 | Container | Apptainer lifecycle, isolation options, bind mounts | [`actors/container.py`](../src/agentbox/actors/container.py) | [`test_external_container.py`](../tests/test_external_container.py), [`container_demo.py`](../examples/container_demo.py) |
+| Private network | Per-container network namespace with proxied egress (`PrivateNetwork`) | [`applications/private_network`](../src/agentbox/applications/private_network) | [`test_private_network.py`](../tests/test_private_network.py), [README](../src/agentbox/applications/private_network/README.md) |
 | Resource managers | Local and [Slurm](https://slurm.schedmd.com/overview.html) backends behind one pool interface | [`actors/resource_managers`](../src/agentbox/actors/resource_managers) | [`test_resource_manager.py`](../tests/test_resource_manager.py), [`test_slurm_array.py`](../tests/test_slurm_array.py) |
 | Remote primitives | Process, PTY, streaming, and file-transfer actors | [`remote`](../src/agentbox/remote) | [`test_pty.py`](../tests/test_pty.py), [`tty_terminal.py`](../examples/tty_terminal.py) |
 | File transfer | Verified streaming copies over Ethernet or RDMA | [`remote/file_transfer.py`](../src/agentbox/remote/file_transfer.py), [`remote/chunk_io.py`](../src/agentbox/remote/chunk_io.py), [`remote/rdma.py`](../src/agentbox/remote/rdma.py) | [`test_file_transfer.py`](../tests/test_file_transfer.py), [`test_rdma_transfer.py`](../tests/test_rdma_transfer.py) |
@@ -55,7 +56,10 @@ An integration typically:
 
 Import only the top-level exports from
 [`agentbox/__init__.py`](../src/agentbox/__init__.py); underscored
-modules and names can change without notice. Code written against
+modules and names can change without notice. The
+[applications](../src/agentbox/applications/README.md) in this
+repository use only these exports too; import each from
+`agentbox.applications.<name>`, whose exports are its public API. Code written against
 `ExecutionTarget` works on both hosts and containers; see
 [`tests/typecheck/target.py`](../tests/typecheck/target.py) for that contract.
 
