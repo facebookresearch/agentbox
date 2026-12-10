@@ -3,7 +3,7 @@
 This example uses AgentBox as the sandbox for every rollout of
 [TitanRL](https://github.com/pytorch/torchtitan)'s TerminalBench recipe
 (`torchtitan_recipes/rl/verifiers_terminal_bench.py`). TitanRL runs agents through
-[Verifiers](https://github.com/PrimeIntellect-ai/verifiers) 0.4.1; this example plugs
+[Verifiers](https://github.com/PrimeIntellect-ai/verifiers) 0.5.0; this example plugs
 in through Verifiers' `CustomRuntimeConfig`, so a recipe only swaps the agent's
 runtime and the rollout worker class. TitanRL itself is unchanged. Shared pieces live in [`../common`](../README.md).
 
@@ -36,8 +36,9 @@ AgentBox container pool (its own job)
 ## Prerequisites
 
 - A Slurm cluster with Apptainer and working `--fakeroot` on the AgentBox hosts.
-- TitanRL's RL environment (`scripts/install_rl_env.sh` in torchtitan) with
-  `torchmonarch==0.8.1`, `verifiers==0.4.1`, `harbor==0.24.0` and this repo installed.
+- TitanRL's RL environment (`scripts/install_rl_env.sh` in torchtitan, from its move
+  to Verifiers 0.5.0 on) with `torchmonarch==0.8.1`, `verifiers==0.5.0`,
+  `renderers==0.3.0`, `harbor==0.24.0` and this repo installed.
 - Task images set up as described in [`../README.md`](../README.md#setup-task-images).
 - AgentBox hosts of another CPU architecture (e.g. aarch64 GPU nodes and x86 CPU
   nodes) need a venv of that architecture for the service and its workers, and SIFs
