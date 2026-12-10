@@ -154,6 +154,34 @@ async def test_task_workdir_wins_and_missing_sif(sifs: Path) -> None:
     assert pulled.image == "docker://other:1" and pulled.workdir == "/"
 
 
+async def test_limits_cap_cpus_and_memory_when_asked(sifs: Path) -> None:
+    machine = FakeMachine()
+    default = StockContainerHooks(sif_dir=str(sifs))
+    await default.setup_host(machine)  # type: ignore[arg-type]
+    spec = ContainerSpec(image=IMAGE, cpus=2.0, memory_gb=4.0)
+    plain = (await default.prepare(machine, spec)).options  # type: ignore[arg-type]
+    assert plain is not None and plain.cpus is None and plain.memory is None
+
+    hooks = StockContainerHooks(sif_dir=str(sifs), limits=True)
+    await hooks.setup_host(machine)  # type: ignore[arg-type]
+    capped = (await hooks.prepare(machine, spec)).options  # type: ignore[arg-type]
+    # 4 GB x 1.5 + 4 GB headroom, swap off; the network wiring keeps the caps.
+    assert capped is not None and capped.network == "none"
+    assert (capped.cpus, capped.memory, capped.memory_swap) == (2.0, "10240M", "10240M")
+    undeclared = (await hooks.prepare(machine, ContainerSpec(image=IMAGE))).options  # type: ignore[arg-type]
+    assert undeclared is not None and undeclared.cpus is None
+    assert undeclared.memory == "7168M"  # the 2 GB default x 1.5 + 4 GB
+
+    tight = StockContainerHooks(
+        sif_dir=str(sifs), limits=True, memory_factor=1.0, memory_headroom_gb=0.5
+    )
+    await tight.setup_host(machine)  # type: ignore[arg-type]
+    options = (await tight.prepare(machine, spec)).options  # type: ignore[arg-type]
+    assert options is not None and options.memory == "4608M"
+    with pytest.raises(ValueError, match="memory_factor"):
+        StockContainerHooks(sif_dir=str(sifs), memory_factor=0)
+
+
 def test_hooks_copy_per_host() -> None:
     hooks = StockContainerHooks(sif_dir="/s")
     clone = copy.deepcopy(hooks)
