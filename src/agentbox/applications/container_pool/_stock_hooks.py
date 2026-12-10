@@ -20,11 +20,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import shlex
 import uuid
 from pathlib import Path
+from typing import Any
 
 from agentbox import ApptainerOptions, Container, Machine
 from agentbox.applications.container_pool._service import ContainerPlan, ProvisionHooks
@@ -32,6 +34,9 @@ from agentbox.applications.container_pool._types import ContainerSpec
 from agentbox.applications.private_network import PrivateNetwork
 
 logger = logging.getLogger(__name__)
+
+# Memory (GB) for containers that declare none (what TerminalBench tasks declare).
+DEFAULT_MEMORY_GB = 2.0
 
 
 class StockContainerHooks(ProvisionHooks):
@@ -50,6 +55,14 @@ class StockContainerHooks(ProvisionHooks):
     * a private network whose only way out is a forward proxy on the host
       (:class:`~agentbox.applications.private_network.PrivateNetwork`, one per
       host).
+    * with ``limits=True``, caps at its declared CPUs and at ``memory_factor``
+      x its declared memory + ``memory_headroom_gb``, swap off
+      (:attr:`ApptainerOptions.cpus`, ``memory``, ``memory_swap``). The worker
+      must be able to enforce them: Apptainer's native limits, or a cgroup v2
+      subtree delegated to it (on Slurm, some sites need a setting for that:
+      the pool's ``--extra-srun-env``). The cap protects the host's other
+      containers rather than enforcing the task's budget: an agent's harness and
+      its installs run in the container too, and spike by GBs.
 
     Subclass it to change one piece, or subclass :class:`ProvisionHooks` for
     hooks of your own.
@@ -61,6 +74,11 @@ class StockContainerHooks(ProvisionHooks):
         overlay_root: Node-local directory for per-container writable overlays.
         private_network: Give each container its own network namespace.
         fakeroot: Run containers with ``--fakeroot``.
+        limits: Cap each container's CPUs and memory (see above).
+        memory_factor: Memory cap as a multiple of the declared memory
+            (:data:`DEFAULT_MEMORY_GB` when the container declares none).
+        memory_headroom_gb: Memory added to the cap, for what runs next to the
+            task (the agent's harness, installs).
     """
 
     def __init__(
@@ -71,9 +89,17 @@ class StockContainerHooks(ProvisionHooks):
         overlay_root: str = "/tmp/agentbox-overlays",
         private_network: bool = True,
         fakeroot: bool = True,
+        limits: bool = False,
+        memory_factor: float = 1.5,
+        memory_headroom_gb: float = 4.0,
     ) -> None:
         if require_sif and not sif_dir:
             raise ValueError("require_sif needs sif_dir")
+        if memory_factor <= 0 or memory_headroom_gb < 0:
+            raise ValueError("memory_factor must be > 0 and memory_headroom_gb >= 0")
+        self.limits = limits
+        self.memory_factor = memory_factor
+        self.memory_headroom_gb = memory_headroom_gb
         self.sif_dir = sif_dir
         self.require_sif = require_sif
         self.overlay_root = overlay_root
@@ -115,7 +141,9 @@ class StockContainerHooks(ProvisionHooks):
     async def prepare(self, machine: Machine, spec: ContainerSpec) -> ContainerPlan:
         image, workdir = await asyncio.to_thread(self._resolve, spec.image)
         overlay = os.path.join(self._overlays, uuid.uuid4().hex[:12])
-        options = ApptainerOptions(fakeroot=self.fakeroot, overlay=[overlay])
+        options = ApptainerOptions(
+            fakeroot=self.fakeroot, overlay=[overlay], **self._limits(spec)
+        )
         env = dict(spec.env)
         if self._network is not None:
             options = self._network.container_options(options)
@@ -131,6 +159,15 @@ class StockContainerHooks(ProvisionHooks):
             info={"image_path": image},
             state={"overlay": overlay},
         )
+
+    def _limits(self, spec: ContainerSpec) -> dict[str, Any]:
+        """``ApptainerOptions`` caps for *spec*: its CPUs, and memory (swap off)."""
+        if not self.limits:
+            return {}
+        declared = spec.memory_gb or DEFAULT_MEMORY_GB
+        gb = declared * self.memory_factor + self.memory_headroom_gb
+        memory = f"{math.ceil(gb * 1024)}M"
+        return {"cpus": spec.cpus, "memory": memory, "memory_swap": memory}
 
     def _resolve(self, image: str) -> tuple[str, str | None]:
         """Return the image to start and the workdir recorded for it, if any."""
