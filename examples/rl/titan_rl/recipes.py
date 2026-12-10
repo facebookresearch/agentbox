@@ -42,6 +42,9 @@ Environment variables (recipes are zero-argument functions):
 * ``AGENTBOX_BIND_TO``: address the Monarch workers listen on (TitanRL's
   ``SlurmLauncher`` ``bind_to``), e.g. ``::`` on dual-stack clusters, where a
   hostname resolves to IPv6 first.
+* ``AGENTBOX_LAUNCHER_ENV``: ``NAME=VALUE[,NAME=VALUE...]`` added to the
+  environment TitanRL's ``SlurmLauncher`` exports to the job's hosts: settings
+  the job's steps need at your site (e.g. a Slurm plugin's opt-in).
 """
 
 from __future__ import annotations
@@ -96,6 +99,19 @@ def _with_agentbox(config: Controller.Config, *, mode: Mode) -> Controller.Confi
     return config
 
 
+def _launcher_env(text: str) -> dict[str, str]:
+    """``AGENTBOX_LAUNCHER_ENV``: ``NAME=VALUE[,NAME=VALUE...]`` as a dict."""
+    env: dict[str, str] = {}
+    for item in filter(None, (part.strip() for part in text.split(","))):
+        name, sep, value = item.partition("=")
+        if not sep or not name:
+            raise ValueError(
+                f"AGENTBOX_LAUNCHER_ENV: expected NAME=VALUE, got {item!r}"
+            )
+        env[name] = value
+    return env
+
+
 def _slurm(
     config: Controller.Config, *, mode: Mode, gpus_per_node: int = 4
 ) -> MonarchControllerWithLauncher.Config:
@@ -110,6 +126,7 @@ def _slurm(
     ):
         if name in os.environ:
             env[name] = os.environ[name]
+    env.update(_launcher_env(os.environ.get("AGENTBOX_LAUNCHER_ENV", "")))
     return MonarchControllerWithLauncher.Config.from_controller_config(
         config,
         launcher=SlurmLauncher.Config(
