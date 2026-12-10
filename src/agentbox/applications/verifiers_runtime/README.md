@@ -46,6 +46,11 @@ the interception host must not be a loopback address. An agent's
 `pkill -f python` also kills the relay; the harness's error is kept for those
 rollouts instead of Verifiers' "the relay exited". See [`_relay.py`](_relay.py).
 
+A command killed by `SIGKILL` gets a note at the end of its stderr if the box's
+OOM killer struck meanwhile (e.g. at the box's memory cap); Verifiers puts that
+tail in a failed harness's error, so OOM kills can be told from an agent's
+`kill -9` in the traces.
+
 Limits: no streaming `exec` (Terminus and Harbor grading don't need it;
 background processes start detached); no memory snapshots, so Verifiers turns
 its rollout checkpoints off for this runtime (and logs that once); the container's

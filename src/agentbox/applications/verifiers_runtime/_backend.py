@@ -42,6 +42,7 @@ installed.
 from __future__ import annotations
 
 import logging
+import signal
 from typing import ClassVar
 
 from agentbox.applications.container_pool import (
@@ -137,6 +138,7 @@ class AgentBoxBackend(RuntimeBackend):
         self._client: ContainerPoolClient | None = None
         self._ref: ContainerRef | None = None
         self._workdir = config.workdir
+        self._oom_kills = 0  # the box's OOM kills already reported
 
     @property
     def ref(self) -> ContainerRef | None:
@@ -185,10 +187,29 @@ class AgentBoxBackend(RuntimeBackend):
         )
         # Decode leniently, as Verifiers' own backends do: agent and grader
         # output may contain stray binary bytes.
+        stderr = result.stderr.decode(errors="replace")
+        if result.returncode in (-signal.SIGKILL, 128 + signal.SIGKILL):
+            stderr += await self._oom_note()
         return ProgramResult(
-            result.returncode,
-            result.stdout.decode(errors="replace"),
-            result.stderr.decode(errors="replace"),
+            result.returncode, result.stdout.decode(errors="replace"), stderr
+        )
+
+    async def _oom_note(self) -> str:
+        """A note for stderr if the box's OOM killer killed processes since the
+        last note: a SIGKILL alone doesn't tell a memory cap from a ``kill -9``.
+        Verifiers puts the tail of a failed harness's stderr in its error."""
+        try:
+            events = await self._require_ref().amemory_events()
+        except Exception:  # best effort: the box may be gone
+            logger.debug("reading the box's memory events failed", exc_info=True)
+            return ""
+        kills = events.get("oom_kill", 0)
+        new, self._oom_kills = kills - self._oom_kills, max(kills, self._oom_kills)
+        if new <= 0:
+            return ""
+        return (
+            f"\nagentbox: the OOM killer killed {new} process(es) in this box "
+            "(its memory cap) while this command ran"
         )
 
     async def run_background(

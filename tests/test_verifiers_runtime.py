@@ -54,12 +54,19 @@ class FakeRef:
         self.runs: list[tuple[list[str], dict[str, Any]]] = []
         self.writes: list[tuple[str, bytes]] = []
         self.write_error: Exception | None = None
+        self.returncode = 0
+        self.oom_kills: int | None = 0  # None: the pool can't be reached
 
     async def arun(
         self, argv: list[str], **kwargs: Any
     ) -> subprocess.CompletedProcess[bytes]:
         self.runs.append((argv, kwargs))
-        return subprocess.CompletedProcess(argv, 0, b"out\xff", b"err")
+        return subprocess.CompletedProcess(argv, self.returncode, b"out\xff", b"err")
+
+    async def amemory_events(self) -> dict[str, int]:
+        if self.oom_kills is None:
+            raise ConnectionError("pool unreachable")
+        return {"oom": self.oom_kills, "oom_kill": self.oom_kills}
 
     async def awrite_bytes(self, path: str, data: bytes) -> None:
         if self.write_error is not None:
@@ -752,6 +759,29 @@ def test_what_the_patch_relies_on_in_verifiers() -> None:
     stock_failure = inspect.getsource(vf_relay.Relay.failure.__wrapped__)
     assert 'echo "the relay exited"' in stock_failure
     assert inspect.iscoroutinefunction(vf_relay.Relay.failure)
+
+
+async def test_sigkills_say_whether_the_box_ran_out_of_memory(
+    client: FakeClient,
+) -> None:
+    backend = make_backend()
+    await backend.start()
+    ref = client.ref
+    ref.returncode, ref.oom_kills = -9, 2
+    result = await backend.run(FakeRuntime(), ["harness"], {})  # type: ignore[arg-type]
+    assert result.stderr.startswith("err\n")
+    assert "OOM killer killed 2 process(es)" in result.stderr
+    # Only kills since the last note count; a kill -9 without one gets none.
+    result = await backend.run(FakeRuntime(), ["harness"], {})  # type: ignore[arg-type]
+    assert result.stderr == "err"
+    ref.oom_kills = 3
+    ref.returncode = 137  # a shell whose child got SIGKILL
+    result = await backend.run(FakeRuntime(), ["sh", "-c", "x"], {})  # type: ignore[arg-type]
+    assert "killed 1 process(es)" in result.stderr
+    ref.returncode, ref.oom_kills = 1, 5  # not a SIGKILL: not checked
+    assert (await backend.run(FakeRuntime(), ["x"], {})).stderr == "err"  # type: ignore[arg-type]
+    ref.returncode, ref.oom_kills = -9, None
+    assert (await backend.run(FakeRuntime(), ["x"], {})).stderr == "err"  # type: ignore[arg-type]
 
 
 def test_backend_takes_no_memory_snapshots() -> None:
