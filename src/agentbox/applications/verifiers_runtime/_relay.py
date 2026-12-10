@@ -16,12 +16,11 @@
 
 Verifiers 0.5.0 starts a relay in every remote box: the harness calls the relay
 on the box's ``127.0.0.1``, and the relay forwards to the interception server.
-On AgentBox boxes it can't work: it is started as a background process, which
-:class:`~agentbox.applications.verifiers_runtime.AgentBoxBackend` can't start,
-and it forwards with plain ``http.client``, which ignores ``HTTP(S)_PROXY``, the
-only way out of a box with a private network. Verifiers has no setting to turn
-it off, so :func:`install` replaces ``verifiers.v1.rollout.Relay`` with a
-factory that gives rollouts on AgentBox boxes a :class:`_DirectRoute` instead:
+On AgentBox boxes it can't work: it forwards with plain ``http.client``, which
+ignores ``HTTP(S)_PROXY``, the only way out of a box with a private network.
+Verifiers has no setting to turn it off, so :func:`install` replaces
+``verifiers.v1.rollout.Relay`` with a factory that gives rollouts on AgentBox
+boxes a :class:`_DirectRoute` instead:
 the harness then calls the interception server's URL itself (through the box's
 proxy, if it has one), as with Verifiers 0.4.1. Rollouts on other runtimes keep
 the relay.
