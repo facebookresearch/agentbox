@@ -9,6 +9,7 @@ for options.
 | [`machine_demo.py`](../examples/machine_demo.py) | nothing | `run`/`arun`, `spawn` (pipes and PTY), `upload`/`download` on a local worker |
 | [`tty_terminal.py`](../examples/tty_terminal.py) | nothing (Apptainer with `--image`) | Interactive or one-shot remote terminal over a PTY |
 | [`container_demo.py`](../examples/container_demo.py) | Apptainer | Container commands, interactive shell, files, overlays, GPUs |
+| [`telemetry_demo.py`](../examples/telemetry_demo.py) | nothing (Apptainer with `--image`) | Profile concurrent jobs (threads or asyncio): a per-span table and a trace for [Perfetto](https://ui.perfetto.dev) |
 
 ## Agent harnesses
 

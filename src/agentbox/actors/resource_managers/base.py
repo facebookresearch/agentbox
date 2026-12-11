@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable
 
 from agentbox.actors.mesh_schema import base_name, make_name, make_scoped_name
+from agentbox.telemetry import traced
 from monarch.actor import Actor, endpoint
 
 
@@ -168,6 +169,7 @@ class ResourceManager(Actor):
     # Endpoint methods (common logic)
 
     @endpoint
+    @traced("agentbox.pool.acquire", lambda self, n=1: {"requested": n})
     async def acquire(self, n: int = 1) -> ResourceHandle:
         """Check out *n* machines from the available pool."""
 
@@ -193,6 +195,7 @@ class ResourceManager(Actor):
         )
 
     @endpoint
+    @traced("agentbox.pool.release", lambda self, handle_id: {"handle_id": handle_id})
     async def release(self, handle_id: str) -> None:
         """Return machines associated with *handle_id* to the pool."""
 
@@ -216,6 +219,7 @@ class ResourceManager(Actor):
         )
 
     @endpoint
+    @traced("agentbox.pool.scale_by", lambda self, n: {"delta": n})
     async def scale_by(self, n: int) -> Any:
         """Scale the pool by *n* workers and return any backend transaction handle."""
 
@@ -242,6 +246,7 @@ class ResourceManager(Actor):
             raise
 
     @endpoint
+    @traced("agentbox.pool.health_check")
     async def health_check(self) -> HealthCheckResult:
         """Detect dead resources and evict them from the pool."""
 
@@ -260,6 +265,13 @@ class ResourceManager(Actor):
         return HealthCheckResult(
             evicted_hosts=evicted_hosts, healthy_hosts=healthy_hosts, extras=extras
         )
+
+    @endpoint
+    async def telemetry_barrier(self, token: str) -> None:
+        """Log a telemetry barrier marker from this process."""
+        from agentbox.telemetry import _emit_barrier
+
+        _emit_barrier(token)
 
     @endpoint
     async def shutdown(self) -> None:
@@ -540,6 +552,13 @@ class ResourceManager(Actor):
         await asyncio.gather(*pending, return_exceptions=True)
 
 
+def _wait_attrs(
+    manager: object, min_available: int = 1, *args: object, **kwargs: object
+) -> dict[str, object]:
+    return {"min_available": min_available}
+
+
+@traced("agentbox.pool.wait", _wait_attrs)
 async def await_for_pool(
     manager: ResourceManager,
     min_available: int = 1,
@@ -615,6 +634,7 @@ async def await_for_pool(
         await asyncio.sleep(sleep_for)
 
 
+@traced("agentbox.pool.wait", _wait_attrs)
 def wait_for_pool(
     manager: ResourceManager,
     min_available: int = 1,

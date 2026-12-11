@@ -25,6 +25,7 @@ MYPYPATH="src:examples:examples/harnesses:ci" mypy \
   src/agentbox \
   examples/container_demo.py \
   examples/machine_demo.py \
+  examples/telemetry_demo.py \
   examples/tty_terminal.py \
   ci/ci_basic_smoketest.py \
   ci/ci_fuzz_smoketest.py \

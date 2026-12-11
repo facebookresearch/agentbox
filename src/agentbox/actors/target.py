@@ -16,10 +16,14 @@
 
 from __future__ import annotations
 
+import os
 from abc import ABC, abstractmethod
-from typing import Literal, overload, TYPE_CHECKING
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import ClassVar, Literal, overload, TYPE_CHECKING
 
 from agentbox.remote import pty as _pty, subprocess as _rsp
+from agentbox.telemetry import span, Span
 
 
 if TYPE_CHECKING:
@@ -37,6 +41,13 @@ def _argv(cmd: Command) -> list[str]:
     return ["/bin/sh", "-c", cmd] if isinstance(cmd, str) else list(cmd)
 
 
+def _program(cmd: Command) -> str:
+    """The executable's base name, for spans; arguments may hold secrets."""
+    if isinstance(cmd, str) or not cmd:
+        return "sh"
+    return os.path.basename(cmd[0])
+
+
 class ExecutionTarget(ABC):
     """Where commands run: a :class:`Machine` host or a :class:`Container`.
 
@@ -44,6 +55,9 @@ class ExecutionTarget(ABC):
     is a path on the target. Subclasses decide how a command reaches the
     target by implementing :meth:`_host_argv`.
     """
+
+    # Names this target's spans, e.g. ``agentbox.machine.run``.
+    _telemetry_name: ClassVar[str] = "target"
 
     @property
     @abstractmethod
@@ -59,6 +73,16 @@ class ExecutionTarget(ABC):
         self, argv: list[str], env: dict[str, str] | None, cwd: str | None
     ) -> tuple[list[str], str | None]:
         """Return the host argv and host working directory that run *argv*."""
+
+    @contextmanager
+    def _run_span(self, cmd: Command) -> Iterator[Span]:
+        """Record a run as a span; callers add the return code on success."""
+        with span(f"agentbox.{self._telemetry_name}.run", program=_program(cmd)) as s:
+            try:
+                yield s
+            except _rsp.CalledProcessError as error:
+                s.set_attribute("returncode", error.returncode)
+                raise
 
     @overload
     def run(
@@ -103,18 +127,21 @@ class ExecutionTarget(ABC):
             TimeoutExpired: If the command outlives *timeout* seconds.
             CalledProcessError: If *check* is set and the command fails.
         """
-        argv, host_cwd = self._host_argv(_argv(cmd), env, cwd)
-        return _rsp._run(
-            argv,
-            proc_mesh=self._proc_mesh_for_exec,
-            task_pool=self._exec_task_pool(),
-            cwd=host_cwd,
-            capture_output=True,
-            input=input,
-            timeout=timeout,
-            check=check,
-            text=text,
-        )
+        with self._run_span(cmd) as s:
+            argv, host_cwd = self._host_argv(_argv(cmd), env, cwd)
+            result = _rsp._run(
+                argv,
+                proc_mesh=self._proc_mesh_for_exec,
+                task_pool=self._exec_task_pool(),
+                cwd=host_cwd,
+                capture_output=True,
+                input=input,
+                timeout=timeout,
+                check=check,
+                text=text,
+            )
+            s.set_attribute("returncode", result.returncode)
+            return result
 
     @overload
     async def arun(
@@ -154,18 +181,21 @@ class ExecutionTarget(ABC):
         text: bool = True,
     ) -> CompletedProcess[str] | CompletedProcess[bytes]:
         """Async-native counterpart of :meth:`run`."""
-        argv, host_cwd = self._host_argv(_argv(cmd), env, cwd)
-        return await _rsp._arun(
-            argv,
-            proc_mesh=self._proc_mesh_for_exec,
-            task_pool=self._exec_task_pool(),
-            cwd=host_cwd,
-            capture_output=True,
-            input=input,
-            timeout=timeout,
-            check=check,
-            text=text,
-        )
+        with self._run_span(cmd) as s:
+            argv, host_cwd = self._host_argv(_argv(cmd), env, cwd)
+            result = await _rsp._arun(
+                argv,
+                proc_mesh=self._proc_mesh_for_exec,
+                task_pool=self._exec_task_pool(),
+                cwd=host_cwd,
+                capture_output=True,
+                input=input,
+                timeout=timeout,
+                check=check,
+                text=text,
+            )
+            s.set_attribute("returncode", result.returncode)
+            return result
 
     @overload
     def spawn(
