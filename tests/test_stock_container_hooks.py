@@ -13,7 +13,7 @@
 # limitations under the License.
 
 
-"""Tests for the container pool's StockSandboxHooks (stand-in Machine and network)."""
+"""Tests for the container pool's StockContainerHooks (stand-in Machine and network)."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from unittest.mock import patch
 import pytest
 from agentbox import ApptainerOptions
 from agentbox.applications.container_pool import _stock_hooks, ContainerSpec
-from agentbox.applications.container_pool._stock_hooks import StockSandboxHooks
+from agentbox.applications.container_pool._stock_hooks import StockContainerHooks
 
 IMAGE = "alexgshaw/fix-git:20251031"
 
@@ -90,7 +90,7 @@ def fake_network() -> Any:
 
 @pytest.fixture
 def sifs(tmp_path: Path) -> Path:
-    sif = StockSandboxHooks.sif_path(tmp_path, "aarch64", IMAGE)
+    sif = StockContainerHooks.sif_path(tmp_path, "aarch64", IMAGE)
     sif.parent.mkdir(parents=True)
     sif.write_text("sif")
     sif.with_suffix(".json").write_text(json.dumps({"workdir": "/app"}))
@@ -98,15 +98,15 @@ def sifs(tmp_path: Path) -> Path:
 
 
 def test_sif_path() -> None:
-    sif = StockSandboxHooks.sif_path("/s", "x86_64", "docker://" + IMAGE)
+    sif = StockContainerHooks.sif_path("/s", "x86_64", "docker://" + IMAGE)
     assert sif == Path("/s/x86_64/alexgshaw_fix-git_20251031.sif")
-    assert StockSandboxHooks.sif_path("/s", "x86_64", "a/b:c") == Path(
+    assert StockContainerHooks.sif_path("/s", "x86_64", "a/b:c") == Path(
         "/s/x86_64/a_b_c.sif"
     )
 
 
-async def test_box_setup_lifecycle(sifs: Path) -> None:
-    hooks = StockSandboxHooks(sif_dir=str(sifs))
+async def test_container_setup_lifecycle(sifs: Path) -> None:
+    hooks = StockContainerHooks(sif_dir=str(sifs))
     machine = FakeMachine()
     await hooks.setup_host(machine)  # type: ignore[arg-type]
     network = FakeNetwork.instances[0]
@@ -116,7 +116,7 @@ async def test_box_setup_lifecycle(sifs: Path) -> None:
         machine,  # type: ignore[arg-type]
         ContainerSpec(image=IMAGE, cpus=2.0, memory_gb=4.0),
     )
-    assert result.image == str(StockSandboxHooks.sif_path(sifs, "aarch64", IMAGE))
+    assert result.image == str(StockContainerHooks.sif_path(sifs, "aarch64", IMAGE))
     assert result.workdir == "/app" and result.info["image_path"] == result.image
     options = result.options
     assert options is not None and options.fakeroot and options.network == "none"
@@ -125,18 +125,18 @@ async def test_box_setup_lifecycle(sifs: Path) -> None:
     assert ["mkdir", "-p", overlay] in machine.commands
     assert result.env == {"HTTPS_PROXY": "http://127.0.0.1:3128"}
 
-    box = object()
-    await hooks.started(machine, box, result)  # type: ignore[arg-type]
-    assert network.attached == [box]
+    container = object()
+    await hooks.started(machine, container, result)  # type: ignore[arg-type]
+    assert network.attached == [container]
     await hooks.cleanup(machine, result)  # type: ignore[arg-type]
-    assert network.detached == [box]
+    assert network.detached == [container]
     assert any("rm -rf" in cmd[-1] and overlay in cmd[-1] for cmd in machine.commands)
     await hooks.teardown_host(machine)  # type: ignore[arg-type]
     assert network.closed
 
 
 async def test_task_workdir_wins_and_missing_sif(sifs: Path) -> None:
-    hooks = StockSandboxHooks(sif_dir=str(sifs), private_network=False)
+    hooks = StockContainerHooks(sif_dir=str(sifs), private_network=False)
     machine = FakeMachine()
     await hooks.setup_host(machine)  # type: ignore[arg-type]
     result = await hooks.prepare(
@@ -146,7 +146,7 @@ async def test_task_workdir_wins_and_missing_sif(sifs: Path) -> None:
     assert result.workdir == "/task" and result.options.network is None  # type: ignore[union-attr]
     with pytest.raises(FileNotFoundError, match="no prebuilt SIF"):
         await hooks.prepare(machine, ContainerSpec(image="other:1"))  # type: ignore[arg-type]
-    lenient = StockSandboxHooks(
+    lenient = StockContainerHooks(
         sif_dir=str(sifs), require_sif=False, private_network=False
     )
     await lenient.setup_host(machine)  # type: ignore[arg-type]
@@ -155,8 +155,8 @@ async def test_task_workdir_wins_and_missing_sif(sifs: Path) -> None:
 
 
 def test_hooks_copy_per_host() -> None:
-    hooks = StockSandboxHooks(sif_dir="/s")
+    hooks = StockContainerHooks(sif_dir="/s")
     clone = copy.deepcopy(hooks)
     assert clone.sif_dir == "/s" and clone is not hooks
     with pytest.raises(ValueError):
-        StockSandboxHooks()
+        StockContainerHooks()

@@ -23,7 +23,7 @@ through :class:`ContainerPoolClient` and runs commands in them through
 """
 
 from agentbox.applications.container_pool._service import ContainerPlan, ProvisionHooks
-from agentbox.applications.container_pool._stock_hooks import StockSandboxHooks
+from agentbox.applications.container_pool._stock_hooks import StockContainerHooks
 from agentbox.applications.container_pool._types import (
     AcquireTimeoutError,
     ContainerFileError,
@@ -70,5 +70,5 @@ __all__ = [
     "PoolUnavailableError",
     "ProvisionHooks",
     "start_container_pool",
-    "StockSandboxHooks",
+    "StockContainerHooks",
 ]

@@ -150,10 +150,10 @@ Apptainer options, overlays, cgroup caps, networking) is customized with
 `provision_hooks=`; see its docstring in [`_service.py`](_service.py).
 Without hooks, the pool starts the spec as is.
 
-`StockSandboxHooks` ([`_stock_hooks.py`](_stock_hooks.py)) are ready-made hooks
-for agent sandboxes: each container gets its image's prebuilt SIF for the
+`StockContainerHooks` ([`_stock_hooks.py`](_stock_hooks.py)) are ready-made hooks
+for agent containers: each container gets its image's prebuilt SIF for the
 host's architecture, a writable overlay, and a private network
-(`--provision-hooks agentbox.applications.container_pool:StockSandboxHooks
+(`--provision-hooks agentbox.applications.container_pool:StockContainerHooks
 --provision-hooks-kwargs '{"sif_dir": "/shared/sif"}'`). They look for SIFs at
 
 ```
@@ -162,7 +162,7 @@ host's architecture, a writable overlay, and a private network
 ```
 
 where the image key is the Docker reference with every character outside
-`A-Za-z0-9._-` replaced by `_` (`StockSandboxHooks.sif_path` computes the
+`A-Za-z0-9._-` replaced by `_` (`StockContainerHooks.sif_path` computes the
 path). The sidecar gives the working directory commands run in when the client
 doesn't give one (e.g. the Docker image's `WORKDIR`). With
 `"require_sif": false`, a missing SIF is pulled as `docker://<image>`. Subclass
