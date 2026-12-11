@@ -30,8 +30,8 @@ passes `META_API_KEY` to the `muse exec` process inside the container.
 
 [`examples/rl/`](../examples/rl/README.md) holds AgentBox helpers for RL frameworks and one example per
 framework. [`examples/rl/titan_rl`](../examples/rl/titan_rl) plugs AgentBox into
-[TitanRL](https://github.com/pytorch/torchtitan)'s TerminalBench recipe as the
-per-rollout sandbox, leasing boxes from an AgentBox container pool that runs either
+[TitanRL](https://github.com/pytorch/torchtitan)'s TerminalBench recipe: every
+rollout runs in a container leased from an AgentBox container pool that runs either
 as its own job or colocated on the generator hosts. See its [README](../examples/rl/titan_rl/README.md).
 
 | Example | Needs | Focus |

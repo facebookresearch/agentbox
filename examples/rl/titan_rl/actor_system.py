@@ -15,7 +15,7 @@
 
 """Colocated AgentBox for TitanRL: a container pool on the generator hosts.
 
-In colocated mode (mode B) the sandboxes run on the RL job's generator hosts,
+In colocated mode (mode B) the containers run on the RL job's generator hosts,
 using the CPUs vLLM leaves idle. :class:`ColocatedActorSystem` spawns one
 AgentBox proc per generator host (or on this host in a single-host run), builds
 a ``Machine`` on each, runs an AgentBox container pool over them from the
@@ -65,7 +65,7 @@ _LAG_REPORT_INTERVAL = 300.0
 
 
 async def _report_loop_lag() -> None:
-    """Log how late the controller's event loop runs (it also serves the boxes)."""
+    """Log how late the controller's event loop runs (it also serves the containers)."""
     loop = asyncio.get_running_loop()
     worst, reported = 0.0, loop.time()
     while True:
@@ -88,10 +88,10 @@ class ColocatedActorSystem(MonarchActorSystem):
         require_sif: bool = True
         private_network: bool = True
         trainer_hosts: bool = False
-        """Also run boxes on the trainer's hosts (when they aren't generator
-        hosts too): more hosts, so fewer boxes on each and more in flight. Off
-        by default: boxes there share the trainer's CPUs and memory, so a
-        runaway box can slow or kill the trainer."""
+        """Also run containers on the trainer's hosts (when they aren't
+        generator hosts too): more hosts, so fewer containers on each and more in
+        flight. Off by default: containers there share the trainer's CPUs and
+        memory, so a runaway container can slow or kill the trainer."""
 
         max_containers_per_host: int = 64
         task_pool_capacity: int | None = None
@@ -207,7 +207,7 @@ class ColocatedActorSystem(MonarchActorSystem):
         )
 
     async def stop_rollout_workers(self) -> None:
-        """Stop the rollout workers, then the service (stopping its boxes), then procs."""
+        """Stop the rollout workers, the service (and its containers), then procs."""
         try:
             await super().stop_rollout_workers()
         finally:
