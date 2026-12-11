@@ -17,17 +17,20 @@
 
 Run on a Linux worker with Apptainer and cgroup v2 exposed at /sys/fs/cgroup.
 The worker needs native Apptainer resource limits or a delegated cgroup subtree.
-The command inside the container prints the matching kernel limits.
+Use a prebuilt SIF: image conversion can run out of memory under the demo's limits.
 
 Local worker
-    python examples/cgroup_demo.py
+    apptainer pull python-3.12.sif docker://python:3.12-slim
+    python examples/cgroup_demo.py --image python-3.12.sif
 
-Slurm worker with the --cgroup-delegate plugin option
-    python examples/cgroup_demo.py --slurm --srun-arg=--cgroup-delegate
+Slurm worker with a prebuilt SIF on shared storage
+    python examples/cgroup_demo.py --slurm --image /shared/python-3.12.sif
 
-Slurm worker on a cluster that supports SLURM_CGROUP_DELEGATE
-    python examples/cgroup_demo.py --slurm --partition my-partition \\
-        --srun-env SLURM_CGROUP_DELEGATE=1 --srun-arg=--export=ALL
+For Slurm, enable cgroup delegation for the worker step with your site's
+options via --srun-arg or --srun-env.
+
+Expected output (the path may vary)
+    /sys/fs/cgroup/...: cpu.max=50000 100000, memory.max=536870912
 """
 
 import argparse
@@ -69,8 +72,8 @@ def main() -> None:
     )
     parser.add_argument(
         "--image",
-        default="docker://python:3.12-slim",
-        help="SIF path on the worker or Docker URI for an image with python3",
+        required=True,
+        help="prebuilt SIF path on the worker for an image with python3",
     )
     parser.add_argument("--slurm", action="store_true", help="Run on a Slurm worker")
     parser.add_argument("--partition", help="Slurm partition (requires --slurm)")
@@ -89,6 +92,8 @@ def main() -> None:
         help="Set an environment variable for srun (repeatable)",
     )
     args = parser.parse_args()
+    if "://" in args.image:
+        parser.error("--image must be a prebuilt SIF path on the worker")
     if not args.slurm and (
         args.partition is not None or args.srun_arg or args.srun_env
     ):
@@ -121,10 +126,15 @@ def main() -> None:
     with (
         manager,
         manager.acquire_machine(timeout=300) as machine,
-        Container(machine, image=args.image, options=options) as box,
+        Container(machine, image=args.image, options=options, start_timeout=120) as box,
     ):
-        result = box.run(["python3", "-c", READ_LIMITS], check=True, timeout=30)
-        print(result.stdout.strip())
+        result = box.run(["python3", "-c", READ_LIMITS], timeout=30)
+    if result.returncode:
+        raise SystemExit(
+            f"Could not verify container limits (exit {result.returncode})\n"
+            f"{result.stderr.strip()}"
+        )
+    print(result.stdout.strip())
 
 
 if __name__ == "__main__":
