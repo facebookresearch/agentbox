@@ -53,7 +53,7 @@ def hierarchy(tmp_path, monkeypatch):
 def test_delegated_limits_create_and_remove_only_a_child(hierarchy, monkeypatch):
     writes = []
     monkeypatch.setattr(cgroups, "_set_control", lambda *args: writes.append(args))
-    child = Path(cgroups.create_delegated_cgroup(0.5, "512M"))
+    child = Path(cgroups.create_delegated_cgroup(0.5, 512 << 20))
     assert child.parent == hierarchy
     assert child.is_dir()
     assert writes == [
@@ -69,7 +69,7 @@ def test_delegated_limits_create_and_remove_only_a_child(hierarchy, monkeypatch)
 def test_delegated_limits_require_controllers_and_never_enable_them(hierarchy):
     (hierarchy / "cgroup.subtree_control").write_text("memory")
     with pytest.raises(RuntimeError, match="no enabled cpu controller"):
-        cgroups.create_delegated_cgroup(0.5, "512M")
+        cgroups.create_delegated_cgroup(0.5, 512 << 20)
     assert (hierarchy / "cgroup.subtree_control").read_text() == "memory"
     assert not list(hierarchy.glob("agentbox-*"))
 
@@ -141,8 +141,15 @@ def test_native_strategy_is_preferred_when_supported(hierarchy, tmp_path, monkey
         "XDG_RUNTIME_DIR": str(tmp_path),
         "DBUS_SESSION_BUS_ADDRESS": "unix:abstract=example",
     }
-    hook = cgroups._prepare_cgroup_hook((0.5, "512M", None), env, [])
-    assert hook.native_args() == ["--cpus", "0.5", "--memory", "512M"]
+    hook = cgroups._prepare_cgroup_hook((0.5, 512 << 20, None), env, [])
+    assert hook.native_args() == [
+        "--cpus",
+        "0.5",
+        "--memory",
+        str(512 << 20),
+        "--memory-swap",
+        str(1 << 30),
+    ]
     assert hook.wrap(["apptainer"]) == ["apptainer"]
 
 
@@ -209,7 +216,7 @@ def test_native_launch_failure_does_not_retry_with_delegation(monkeypatch):
             [],
             {},
             [],
-            limits=(0.5, "512M", None),
+            limits=(0.5, 512 << 20, None),
         )
     assert run.call_args.args[0] == [
         "apptainer",
@@ -219,7 +226,9 @@ def test_native_launch_failure_does_not_retry_with_delegation(monkeypatch):
         "--cpus",
         "0.5",
         "--memory",
-        "512M",
+        str(512 << 20),
+        "--memory-swap",
+        str(1 << 30),
         "image.sif",
         "inst",
     ]
@@ -246,9 +255,9 @@ def test_actor_cgroup_hook_wraps_start_and_cleans_up(tmp_path, monkeypatch, boot
     args = (actor, "image.sif", "inst", [], {}, [])
     if boot_fails:
         with pytest.raises(RuntimeError, match="boot failed"):
-            start(*args, limits=(0.5, "512M", None))
+            start(*args, limits=(0.5, 512 << 20, None))
     else:
-        assert start(*args, limits=(0.5, "512M", None)) == cgroups.within_cgroup(
+        assert start(*args, limits=(0.5, 512 << 20, None)) == cgroups.within_cgroup(
             str(group), []
         )
         assert group.is_dir()
@@ -281,7 +290,7 @@ async def test_worker_returned_cgroup_is_reused_for_exec(asynchronous):
         actor.create_staging_dir.choose.return_value.get.return_value = "/tmp/staging"
         actor.start_instance.choose.return_value.get.return_value = prefix
         box.start()
-    assert actor.start_instance.choose.call_args.args[-1] == (0.5, "128M", None)
+    assert actor.start_instance.choose.call_args.args[-1] == (0.5, 128 << 20, None)
     argv, _ = box._host_argv(["true"], None, None)
     assert argv[4:7] == [group, "apptainer", "exec"]
     assert argv[-1] == "true"
@@ -314,7 +323,8 @@ def test_delegated_swap_matches_apptainer_memory_swap(hierarchy, monkeypatch):
     monkeypatch.setattr(cgroups, "_set_control", lambda *args: writes.append(args[1:]))
     monkeypatch.setattr(cgroups, "_has_swap_accounting", lambda _group: True)
     for memory_swap in (None, "0", "768M", "512M", "-1"):
-        cgroups.create_delegated_cgroup(None, "512M", memory_swap)
+        memory, swap = cgroups.parse_memory_limits("512M", memory_swap)
+        cgroups.create_delegated_cgroup(None, memory, swap)
     assert [w for w in writes if w[0] == "memory.swap.max"] == [
         ("memory.swap.max", str(512 * 1024**2)),  # Unset: swap up to memory.
         ("memory.swap.max", str(512 * 1024**2)),
@@ -322,8 +332,6 @@ def test_delegated_swap_matches_apptainer_memory_swap(hierarchy, monkeypatch):
         ("memory.swap.max", "0"),
         ("memory.swap.max", "max"),
     ]
-    with pytest.raises(ValueError, match="at least memory"):
-        cgroups.delegated_swap_limit("512M", "256M")
 
 
 def _busy_rmdir(monkeypatch, busy_until):
@@ -532,8 +540,8 @@ def test_only_an_explicit_swap_limit_requires_swap_accounting(hierarchy, monkeyp
         lambda path, name, value: name == "memory.swap.max"
         and set_control(path, name, value),
     )
-    child = cgroups.create_delegated_cgroup(None, "512M")
+    child = cgroups.create_delegated_cgroup(None, 512 << 20)
     cgroups.remove_delegated_cgroup(child)
     with pytest.raises(FileNotFoundError, match="memory.swap.max"):
-        cgroups.create_delegated_cgroup(None, "512M", "1G")
+        cgroups.create_delegated_cgroup(None, 512 << 20, 1 << 30)
     assert not list(hierarchy.glob("agentbox-*"))

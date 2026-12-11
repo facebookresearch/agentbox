@@ -43,6 +43,7 @@ from agentbox.cgroups import (
     CgroupLimits,
     MANAGED_LIMIT_FLAGS,
     native_limit_args,
+    parse_memory_limits,
     within_cgroup,
 )
 from agentbox.env import discover_systemd_user_environment
@@ -219,7 +220,7 @@ class ApptainerOptions:
             ``writable`` takes precedence.
         cpus: Cap aggregate CPU usage for the instance and its execs.
             Fractional CPUs are supported, with a minimum of 0.01.
-        memory: Cap instance memory using Apptainer's size syntax, e.g. ``"512M"``.
+        memory: Cap instance memory in bytes or binary units, e.g. ``"512M"``.
         memory_swap: Cap memory plus swap, like Apptainer's ``--memory-swap``.
             Requires ``memory``; ``"-1"`` allows unlimited swap. When unset or
             ``"0"``, the container can swap up to ``memory``, as with Apptainer.
@@ -262,6 +263,10 @@ class ApptainerOptions:
     cpus: float | int | None = dataclasses.field(default=None, kw_only=True)
     memory: str | None = dataclasses.field(default=None, kw_only=True)
     memory_swap: str | None = dataclasses.field(default=None, kw_only=True)
+    _memory_bytes: int | None = dataclasses.field(default=None, init=False, repr=False)
+    _memory_swap_bytes: int | None = dataclasses.field(
+        default=None, init=False, repr=False
+    )
 
     # Escape hatch
     extra_args: list[str] = dataclasses.field(default_factory=list)
@@ -276,19 +281,16 @@ class ApptainerOptions:
             or self.cpus < 0.01
         ):
             raise ValueError("cpus must be a finite number of at least 0.01")
-        if self.memory is not None and (
-            not isinstance(self.memory, str) or not self.memory.strip()
-        ):
-            raise ValueError("memory must be a non-empty Apptainer size")
-        if self.memory_swap is not None:
-            if not isinstance(self.memory_swap, str) or not self.memory_swap.strip():
-                raise ValueError("memory_swap must be a non-empty Apptainer size")
-            if self.memory is None:
-                raise ValueError("memory_swap requires memory")
+        if self.memory is not None:
+            self._memory_bytes, self._memory_swap_bytes = parse_memory_limits(
+                self.memory, self.memory_swap
+            )
+        elif self.memory_swap is not None:
+            raise ValueError("memory_swap requires memory")
         limits = {
             "--cpus": self.cpus,
             "--memory": self.memory,
-            "--memory-swap": self.memory_swap,
+            "--memory-swap": self.memory,
         }
         duplicated = sorted(
             {
@@ -355,9 +357,10 @@ class ApptainerOptions:
         worker before adding any cgroup-related flags.
         """
         args = self._base_start_args()
-        if self._cgroup_limits() is not None:
+        if (limits := self._cgroup_limits()) is not None:
             args[:0] = ["--bind", _CGROUP_READ_ONLY_BIND]
-        return args + native_limit_args(self.cpus, self.memory, self.memory_swap)
+            args += native_limit_args(limits)
+        return args
 
     def _base_start_args(self) -> list[str]:
         """Render startup flags that don't depend on the worker's cgroup strategy."""
@@ -375,8 +378,8 @@ class ApptainerOptions:
         return args
 
     def _cgroup_limits(self) -> CgroupLimits | None:
-        if self.cpus is not None or self.memory is not None:
-            return self.cpus, self.memory, self.memory_swap
+        if self.cpus is not None or self._memory_bytes is not None:
+            return self.cpus, self._memory_bytes, self._memory_swap_bytes
         return None
 
 

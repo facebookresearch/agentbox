@@ -29,8 +29,9 @@ from decimal import Decimal
 from pathlib import Path
 
 
-# CPUs, memory, and Apptainer-style memory+swap total.
-CgroupLimits = tuple[float | int | None, str | None, str | None]
+# CPUs, memory bytes, and Apptainer-style memory+swap total bytes.
+CgroupLimits = tuple[float | int | None, int | None, int | None]
+_MAX_MEMORY_BYTES = 2**63 - 1
 _PROC_CGROUP = Path("/proc/self/cgroup")
 _PROC_MOUNTINFO = Path("/proc/self/mountinfo")
 _SYSTEMD_RUNTIME = Path("/run/systemd/system")
@@ -99,40 +100,40 @@ def preflight_native_limits(env: Mapping[str, str]) -> None:
         )
 
 
-def delegated_memory_bytes(size: str) -> int:
-    """Parse a positive, binary memory size for cgroup v2's memory.max."""
-    match = re.fullmatch(
-        r"([0-9]+(?:\.[0-9]+)?)([KMGTPE]?)(?:i?B)?", size.strip(), re.I
+def _parse_memory_bytes(size: str, name: str) -> int:
+    """Parse a positive binary size as whole bytes for both backends."""
+    match = (
+        re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)([KMGTPE]?)(?:i?B)?", size.strip(), re.I)
+        if isinstance(size, str)
+        else None
     )
     if match is not None:
         amount, unit = match.groups()
-        value = int(Decimal(amount) * (1024 ** " KMGTPE".index(unit.upper() or " ")))
-        if 0 < value < 2**63:
+        numerator, denominator = Decimal(amount).as_integer_ratio()
+        unit_multiplier = 1 << (10 * " KMGTPE".index(unit.upper() or " "))
+        value = numerator * unit_multiplier // denominator
+        if 0 < value <= _MAX_MEMORY_BYTES:
             return value
-    raise ValueError('delegated memory must be a positive size, e.g. "512M"')
+    raise ValueError(
+        f'{name} must be a positive size in bytes or binary units, e.g. "512M"'
+    )
 
 
-def _swap_unset(memory_swap: str | None) -> bool:
-    return memory_swap is None or memory_swap.strip() == "0"
-
-
-def delegated_swap_limit(memory: str, memory_swap: str | None) -> str:
-    """Convert Apptainer's memory+swap total to cgroup v2's memory.swap.max.
-
-    Like Apptainer, an unset or zero total allows swap up to ``memory``:
-    https://apptainer.org/docs/user/main/cgroups.html#memory-limits
-    """
-    if _swap_unset(memory_swap):
-        return str(delegated_memory_bytes(memory))
-    assert memory_swap is not None
-    if memory_swap.strip() == "-1":
-        return "max"
-    swap = delegated_memory_bytes(memory_swap) - delegated_memory_bytes(memory)
-    if swap < 0:
+def parse_memory_limits(memory: str, memory_swap: str | None) -> tuple[int, int | None]:
+    memory_bytes = _parse_memory_bytes(memory, "memory")
+    swap = memory_swap.strip() if isinstance(memory_swap, str) else memory_swap
+    if swap is None or swap == "0":
+        if 2 * memory_bytes > _MAX_MEMORY_BYTES:
+            raise ValueError("memory plus its default swap allowance is too large")
+        return memory_bytes, None
+    if swap == "-1":
+        return memory_bytes, -1
+    swap_bytes = _parse_memory_bytes(swap, "memory_swap")
+    if swap_bytes < memory_bytes:
         raise ValueError(
             "memory_swap must be at least memory, or -1 for unlimited swap"
         )
-    return str(swap)
+    return memory_bytes, swap_bytes
 
 
 def _delegated_parent(required: set[str]) -> Path:
@@ -199,7 +200,7 @@ def _has_swap_accounting(group: Path) -> bool:
 
 
 def create_delegated_cgroup(
-    cpus: float | int | None, memory: str | None, memory_swap: str | None = None
+    cpus: float | int | None, memory: int | None, memory_swap: int | None = None
 ) -> str:
     """Create a limited child without modifying the delegating parent's settings."""
     controls: list[tuple[str, str, str]] = []
@@ -207,8 +208,9 @@ def create_delegated_cgroup(
         quota = int(Decimal(str(cpus)) * _CPU_PERIOD_US)
         controls.append(("cpu", "cpu.max", f"{quota} {_CPU_PERIOD_US}"))
     if memory is not None:
-        controls.append(("memory", "memory.max", str(delegated_memory_bytes(memory))))
-        swap = delegated_swap_limit(memory, memory_swap)
+        controls.append(("memory", "memory.max", str(memory)))
+        total = memory_swap if memory_swap is not None else 2 * memory
+        swap = "max" if total == -1 else str(total - memory)
         controls.append(("memory", "memory.swap.max", swap))
     parent = _delegated_parent({controller for controller, _, _ in controls})
     group = parent / f"agentbox-{uuid.uuid4().hex}"
@@ -217,7 +219,7 @@ def create_delegated_cgroup(
         for _, file, value in controls:
             # Kernels without swap accounting lack memory.swap.max. Only an
             # explicit swap limit must fail closed there.
-            if file == "memory.swap.max" and _swap_unset(memory_swap):
+            if file == "memory.swap.max" and memory_swap is None:
                 if not _has_swap_accounting(group):
                     continue
             _set_control(group, file, value)
@@ -291,7 +293,7 @@ class _CgroupHook:
     """Common lifecycle for strategies that apply container limits on a worker."""
 
     def __init__(
-        self, cpus: float | int | None, memory: str | None, memory_swap: str | None
+        self, cpus: float | int | None, memory: int | None, memory_swap: int | None
     ) -> None:
         """Store the limits without touching the worker's cgroup filesystem."""
         self._cpus = cpus
@@ -323,9 +325,10 @@ class _NativeCgroupHook(_CgroupHook):
         if self._cpus is not None:
             args.extend(("--cpus", str(self._cpus)))
         if self._memory is not None:
-            args.extend(("--memory", self._memory))
-        if self._memory_swap is not None:
-            args.extend(("--memory-swap", self._memory_swap))
+            total = (
+                self._memory_swap if self._memory_swap is not None else 2 * self._memory
+            )
+            args.extend(("--memory", str(self._memory), "--memory-swap", str(total)))
         return args
 
     def prepare(self, env: Mapping[str, str]) -> None:
@@ -341,9 +344,6 @@ class _DelegatedCgroupHook(_CgroupHook):
         """Require a cap and prevent Apptainer from also managing the cgroup."""
         if self._cpus is None and self._memory is None:
             raise ValueError("delegated cgroups require a CPU or memory limit")
-        if self._memory is not None:
-            delegated_memory_bytes(self._memory)
-            delegated_swap_limit(self._memory, self._memory_swap)
         native_flags = {
             "--apply-cgroups",
             "--blkio-weight",
@@ -378,23 +378,20 @@ class _DelegatedCgroupHook(_CgroupHook):
             self.path = None
 
 
-def native_limit_args(
-    cpus: float | int | None, memory: str | None, memory_swap: str | None = None
-) -> list[str]:
+def native_limit_args(limits: CgroupLimits) -> list[str]:
     """Render native flags without probing the local host."""
-    return _NativeCgroupHook(cpus, memory, memory_swap).native_args()
+    return _NativeCgroupHook(*limits).native_args()
 
 
 def _prepare_cgroup_hook(
-    limits: CgroupLimits | None, env: Mapping[str, str], start_args: Sequence[str]
+    limits: CgroupLimits, env: Mapping[str, str], start_args: Sequence[str]
 ) -> _CgroupHook:
     """Prefer native limits; only fall back on a detected missing prerequisite."""
-    cpus, memory, memory_swap = limits if limits is not None else (None, None, None)
-    native = _NativeCgroupHook(cpus, memory, memory_swap)
+    native = _NativeCgroupHook(*limits)
     try:
         native.prepare(env)
     except _NativeLimitsUnavailable as native_error:
-        delegated = _DelegatedCgroupHook(cpus, memory, memory_swap)
+        delegated = _DelegatedCgroupHook(*limits)
         try:
             delegated.validate(start_args)
             delegated.prepare(env)
