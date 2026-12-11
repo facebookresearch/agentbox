@@ -166,12 +166,13 @@ def _slurm(
 def _qwen35_9b(mode: Mode) -> Controller.Config:
     """TitanRL's 9B TerminalBench recipe with AgentBox containers.
 
-    Standalone: up to ~1536 live boxes (12 prompts x 32 samples x 4 in flight);
-    give the service that many slots (e.g. NUM_WORKERS=24 x BOXES_PER_WORKER=64).
+    Standalone: up to ~1536 live containers (12 prompts x 32 samples x 4 in
+    flight); give the service that many slots (e.g. ``--num-workers 24
+    --max-containers-per-host 64``).
     Colocated: the 2 generator hosts can't hold that many, so 128 rollouts are in
-    flight (4 prompts x 16 samples x 2) plus an 89-task validation, on 112 boxes
-    per host. Acquires that wait for a slot count against Verifiers' setup
-    timeout.
+    flight (4 prompts x 16 samples x 2) plus an 89-task validation, on 112
+    containers per host. Acquires that wait for a slot count against Verifiers'
+    setup timeout.
     """
     from torchtitan_recipes.rl.verifiers_terminal_bench import (
         _terminal_bench_rollouter_config,

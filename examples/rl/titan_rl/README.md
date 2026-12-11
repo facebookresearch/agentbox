@@ -8,7 +8,7 @@ in through Verifiers' `CustomRuntimeConfig`, so a recipe only swaps the agent's
 runtime and the rollout worker class (and, colocated, the actor system). TitanRL
 itself is unchanged. Shared pieces live in [`../common`](../README.md).
 
-Rollout workers lease one box per rollout from an AgentBox container pool
+Rollout workers lease one container per rollout from an AgentBox container pool
 ([container pool README](../../../src/agentbox/applications/container_pool/README.md)) over its REST API. Deployments:
 
 - **Mode A, standalone service.** A container pool runs as its own Slurm job next
@@ -18,9 +18,9 @@ Rollout workers lease one box per rollout from an AgentBox container pool
   file the RL job reads. The RL job keeps TitanRL's own actor system.
 - **Mode B, colocated** (`ColocatedActorSystem`). The service runs inside the RL job
   over one AgentBox proc per generator host (spawned through Monarch), using the CPUs
-  vLLM leaves idle. With `trainer_hosts=True` the trainer's hosts get boxes too: more
-  hosts, so fewer boxes on each and more rollouts in flight, at the risk of a runaway
-  box slowing or killing the trainer.
+  vLLM leaves idle. With `trainer_hosts=True` the trainer's hosts get containers too:
+  more hosts, so fewer containers on each and more rollouts in flight, at the risk of
+  a runaway container slowing or killing the trainer.
 
 ## Architecture
 
@@ -75,7 +75,7 @@ AGENTBOX_SIF_DIR=$SIF_DIR python -m torchtitan.rl.actors.monarch.launcher.submit
 ```
 
 Both recipes are TitanRL's 9B TerminalBench recipe (16 GPUs) with AgentBox
-sandboxes; their docstrings say how to size the pool for them.
+containers; their docstrings say how to size the pool for them.
 
 ### Cluster notes
 
@@ -103,13 +103,14 @@ sandboxes; their docstrings say how to size the pool for them.
 | Writable layer | per-container overlay directory on node-local disk, removed at release |
 | Network | private network namespace; the container's `127.0.0.1:3128` reaches a per-host proxy, nothing else leaves the container |
 | GPUs | none |
-| CPU, memory | not capped per box yet (TODO): a host's boxes share its CPUs and memory |
+| CPU, memory | not capped per container yet (TODO): a host's containers share its CPUs and memory |
 
 ## Known limits
 
 - Egress filtering is minimal: the proxy refuses only loopback and cloud metadata
   destinations (see the [private network README](../../../src/agentbox/applications/private_network/README.md)).
-- TODO: per-box CPU and memory caps (cgroups), in both modes. Until then a host's boxes
-  share its CPUs and memory, so one runaway box can slow its neighbours or get them (or the
-  AgentBox worker) OOM-killed; size the pool workers' memory with headroom.
-- Every sandbox command goes through the one service process.
+- TODO: per-container CPU and memory caps (cgroups), in both modes. Until then a host's
+  containers share its CPUs and memory, so one runaway container can slow its neighbours
+  or get them (or the AgentBox worker) OOM-killed; size the pool workers' memory with
+  headroom.
+- Every container command goes through the one service process.

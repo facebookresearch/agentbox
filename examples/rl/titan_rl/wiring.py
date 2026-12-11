@@ -22,7 +22,7 @@ be tested without it:
 * :func:`host_slices`: one single-proc slice per host of the AgentBox proc
   meshes, the hosts of the colocated container pool.
 * :func:`interception_for_rank`: the Verifiers interception server each
-  rollout worker runs, reachable from boxes on other hosts.
+  rollout worker runs, reachable from containers on other hosts.
 * :func:`unique_by_identity`: TitanRL hands generators that share a node the
   same ``HostMesh`` object; AgentBox procs go on each node once.
 """
