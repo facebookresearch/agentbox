@@ -2,7 +2,7 @@
 
 A pip and uv package cache on each host, for the containers on it. Containers
 on a host often download the same packages: an agent harness's dependencies
-installed in every sandbox, or the packages tasks and graders install. With the
+installed in every container, or the packages tasks and graders install. With the
 cache, a host downloads each file once and serves its containers from disk;
 each container still installs into its own environment. Status: experimental.
 
