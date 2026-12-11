@@ -59,7 +59,7 @@ def _current_worker_rank() -> int:
     """This rollout worker's rank in the rollout worker mesh."""
     from monarch.actor import current_rank
 
-    return current_rank().rank
+    return int(current_rank().rank)
 
 
 def _routable_host() -> str:
@@ -93,7 +93,7 @@ class AgentBoxVerifiersRolloutWorker(VerifiersRolloutWorker):
         """Seconds to wait for the service, e.g. while its workers start."""
 
         def to_dict(self) -> dict[str, Any]:
-            data = VerifiersRolloutWorker.Config.to_dict(self)
+            data: dict[str, Any] = VerifiersRolloutWorker.Config.to_dict(self)
             data.update(
                 interception_base_port=self.interception_base_port,
                 interception_host=self.interception_host,
@@ -113,7 +113,9 @@ class AgentBoxVerifiersRolloutWorker(VerifiersRolloutWorker):
             base_port=config.interception_base_port,
             rank=self._rank,
         )
-        config = replace(config, environment=environment)
+        # ``environment`` is a field of TitanRL's Config, which mypy sees only
+        # with TitanRL installed.
+        config = replace(config, environment=environment)  # type: ignore[call-arg]
         super().__init__(config)
         self._agentbox_config = config
 
