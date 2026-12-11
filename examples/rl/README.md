@@ -1,13 +1,13 @@
-# AgentBox sandboxes for RL frameworks
+# AgentBox containers for RL frameworks
 
-This directory shows AgentBox as the sandbox for agentic RL: every rollout runs in
-its own AgentBox container. It has one directory per RL framework; the
+This directory shows AgentBox for agentic RL: every rollout runs in its own
+AgentBox container. It has one directory per RL framework; the
 framework-agnostic pieces are AgentBox applications.
 
 | Piece | What it is |
 | --- | --- |
 | [`titan_rl/`](titan_rl/README.md) | TitanRL's TerminalBench recipe with every rollout in an AgentBox container |
-| [Container pool](../../src/agentbox/applications/container_pool/README.md) | Owns the hosts and the boxes; rollouts lease boxes from it over its REST API. Its `StockContainerHooks` give each box its task's prebuilt SIF, a writable overlay and a private network |
+| [Container pool](../../src/agentbox/applications/container_pool/README.md) | Owns the hosts and the containers; rollouts lease containers from it over its REST API. Its `StockContainerHooks` give each container its task's prebuilt SIF, a writable overlay and a private network |
 | [Verifiers runtime](../../src/agentbox/applications/verifiers_runtime/README.md) | The Verifiers runtime the examples use: a container per rollout, leased from the pool |
 
 More frameworks (Miles, prime-rl) are planned. Put `examples/` on `PYTHONPATH`
@@ -64,18 +64,18 @@ exec /shared/venv/bin/python -m agentbox.applications.container_pool serve \
 ```
 
 - `exec` the service: `--signal=B:` signals only the batch shell, so the
-  service has to replace it to get the `SIGTERM` and stop its boxes and workers.
+  service has to replace it to get the `SIGTERM` and stop its containers and workers.
 - The venv must match the workers' CPU architecture (`--python-exe`). The RL job
   only speaks HTTP to the pool, so its own environment is independent of it.
 - Run one pool per RL run. It stops, removing the service file, on `scancel` or
   after `--idle-timeout` seconds without requests: keep that above the RL job's
-  longest phase without sandbox calls.
+  longest phase without container calls.
 
-## Sandbox service
+## Container service
 
 RL frameworks run rollouts in many processes. Instead of every process owning
-AgentBox machines, one AgentBox container pool owns the hosts and the boxes, and
-rollouts lease boxes from it over its REST API:
+AgentBox machines, one AgentBox container pool owns the hosts and the containers, and
+rollouts lease containers from it over its REST API:
 
 ```python
 from agentbox.applications.container_pool import ContainerPoolClient, ContainerSpec
@@ -89,7 +89,7 @@ async with await ContainerPoolClient.afrom_env(wait=600) as client:
     await client.arelease_container(ref)
 ```
 
-With `StockContainerHooks` the pool turns the task's Docker image name into a box:
+With `StockContainerHooks` the pool turns the task's Docker image name into a container:
 the prebuilt SIF for the host's architecture (and its recorded working
 directory), a writable overlay, and a private network. Run the pool as its own
 job (see above), or inside a Monarch program with `start_container_pool`.

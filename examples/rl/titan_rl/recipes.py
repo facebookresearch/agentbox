@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""TitanRL TerminalBench recipes that sandbox every rollout in AgentBox.
+"""TitanRL TerminalBench recipes that run every rollout in an AgentBox container.
 
 Each recipe starts from TitanRL's own TerminalBench recipe
 (``torchtitan_recipes.rl.verifiers_terminal_bench``) and swaps:
@@ -63,8 +63,8 @@ DEFAULT_TRAIN_DATASET = "local/tmax@v1"
 DEFAULT_VALIDATION_DATASET = "local/terminal-bench-2-0"
 
 # Verifiers' setup timeout (TitanRL's recipe: 600 s). Setup includes leasing and
-# starting the box and installing the harness's dependencies in it; when many
-# boxes download them at once, that can take minutes.
+# starting the container and installing the harness's dependencies in it; when
+# many containers download them at once, that can take minutes.
 SETUP_TIMEOUT = 1800.0
 
 
@@ -138,9 +138,9 @@ def _slurm(
 
 
 def _qwen35_9b(mode: Mode) -> Controller.Config:
-    """TitanRL's 9B TerminalBench recipe with AgentBox sandboxes.
+    """TitanRL's 9B TerminalBench recipe with AgentBox containers.
 
-    Up to ~1536 live boxes (12 prompts x 32 samples x 4 in flight): size the
+    Up to ~1536 live containers (12 prompts x 32 samples x 4 in flight): size the
     standalone service's workers for that.
     """
     from torchtitan_recipes.rl.verifiers_terminal_bench import (

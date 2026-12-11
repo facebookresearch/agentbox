@@ -13,7 +13,7 @@
 # limitations under the License.
 
 
-"""A TitanRL Verifiers rollout worker whose sandboxes come from an AgentBox service.
+"""A TitanRL Verifiers rollout worker whose containers come from an AgentBox service.
 
 TitanRL's ``VerifiersRolloutWorker`` runs one Verifiers env per rollout worker
 process; with ``AgentBoxRuntimeConfig`` as the agent's runtime, every rollout
@@ -25,10 +25,10 @@ This subclass adds what that needs:
   service writes (or from the actor system, when the service runs inside the
   job). ``setup_async`` puts them in the process environment, where the runtime
   backend finds them, and connects. The worker owns no AgentBox actors; on
-  close it releases the boxes its rollouts left.
-* **Interception.** Boxes call the model through Verifiers' interception
+  close it releases the containers its rollouts left.
+* **Interception.** Containers call the model through Verifiers' interception
   server in this process. It binds ``0.0.0.0:<interception_base_port + rank>``
-  and boxes call this host's routable address (see
+  and containers call this host's routable address (see
   :func:`rl.titan_rl.wiring.interception_for_rank`).
 
 Requires TitanRL (``torchtitan``) and Verifiers 0.5.0, which are not AgentBox
@@ -69,7 +69,7 @@ def _routable_host() -> str:
 
 
 class AgentBoxVerifiersRolloutWorker(VerifiersRolloutWorker):
-    """``VerifiersRolloutWorker`` leasing sandboxes from an AgentBox service."""
+    """``VerifiersRolloutWorker`` leasing containers from an AgentBox service."""
 
     @dataclass(kw_only=True, slots=True)
     class Config(VerifiersRolloutWorker.Config):
@@ -78,7 +78,7 @@ class AgentBoxVerifiersRolloutWorker(VerifiersRolloutWorker):
         (below Linux's ephemeral port range, so nothing else takes it first)."""
 
         interception_host: str | None = None
-        """Address boxes use to reach this worker; default: its routable IPv4."""
+        """Address containers use to reach this worker; default: its routable IPv4."""
 
         service_url: str | None = None
         """URL of a service started inside this job by its actor system."""
@@ -144,7 +144,7 @@ class AgentBoxVerifiersRolloutWorker(VerifiersRolloutWorker):
         await super().setup_async(**kwargs)
 
     async def close(self) -> None:
-        """Cancel rollouts (their boxes are released with them), then release leftovers."""
+        """Cancel rollouts (releasing their containers), then release leftovers."""
         try:
             await super().close()
         finally:
