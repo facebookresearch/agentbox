@@ -15,6 +15,7 @@ exceptions, and edge cases.
 | Resource managers | Local and [Slurm](https://slurm.schedmd.com/overview.html) backends behind one pool interface | [`actors/resource_managers`](../src/agentbox/actors/resource_managers) | [`test_resource_manager.py`](../tests/test_resource_manager.py), [`test_slurm_array.py`](../tests/test_slurm_array.py) |
 | Remote primitives | Process, PTY, streaming, and file-transfer actors | [`remote`](../src/agentbox/remote) | [`test_pty.py`](../tests/test_pty.py), [`tty_terminal.py`](../examples/tty_terminal.py) |
 | File transfer | Verified streaming copies over Ethernet or RDMA | [`remote/file_transfer.py`](../src/agentbox/remote/file_transfer.py), [`remote/chunk_io.py`](../src/agentbox/remote/chunk_io.py), [`remote/rdma.py`](../src/agentbox/remote/rdma.py) | [`test_file_transfer.py`](../tests/test_file_transfer.py), [`test_rdma_transfer.py`](../tests/test_rdma_transfer.py) |
+| Telemetry | Monarch spans around lifecycle operations, OTLP command and resource metrics | [`telemetry.py`](../src/agentbox/telemetry.py) | [`test_telemetry.py`](../tests/test_telemetry.py), [Telemetry](telemetry.md) |
 
 ## API shape
 
@@ -74,7 +75,8 @@ An integration typically:
    implement through `ExecutionTarget`.
 
 Import only the top-level exports from
-[`agentbox/__init__.py`](../src/agentbox/__init__.py); underscored
+[`agentbox/__init__.py`](../src/agentbox/__init__.py) and the
+[`agentbox.telemetry`](../src/agentbox/telemetry.py) module; underscored
 modules and names can change without notice. The
 [applications](../src/agentbox/applications/README.md) in this
 repository use only these exports too; import each from

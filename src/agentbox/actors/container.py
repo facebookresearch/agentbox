@@ -33,10 +33,11 @@ import uuid
 import warnings
 from typing import Literal, TYPE_CHECKING
 
-from agentbox.actors.machine import Machine
+from agentbox.actors.machine import _download_attrs, _upload_attrs, Machine
 from agentbox.actors.target import ExecutionTarget
 from agentbox.remote import tree_archive
 from agentbox.remote.file_transfer import FileCopyError
+from agentbox.telemetry import record_active, traced
 from monarch.actor import Actor, endpoint, ProcMesh
 
 
@@ -47,6 +48,11 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+
+def _container_attrs(container: Container) -> dict[str, object]:
+    return {"image": container._image, "instance": container._instance_name}
+
 
 # Moves a staged upload ($1) to its destination ($2), creating parent dirs.
 _PLACE = 'mkdir -p "$(dirname "$2")" && mv -f "$1" "$2"'
@@ -414,6 +420,10 @@ class _ContainerActor(Actor):
     """
 
     @endpoint
+    @traced(
+        "agentbox.container.instance_start",
+        lambda self, image, name, *args, **kwargs: {"image": image, "instance": name},
+    )
     def start_instance(
         self,
         image: str,
@@ -534,6 +544,10 @@ class _ContainerActor(Actor):
         )
 
     @endpoint
+    @traced(
+        "agentbox.container.instance_stop",
+        lambda self, name, *args, **kwargs: {"instance": name},
+    )
     def stop_instance(
         self,
         name: str,
@@ -715,6 +729,8 @@ class Container(ExecutionTarget):
         cwd: Default working directory inside the container.
     """
 
+    _telemetry_name = "container"
+
     def __init__(
         self,
         machine: Machine,
@@ -791,6 +807,7 @@ class Container(ExecutionTarget):
             self._actor_mesh = self._machine.proc_mesh.spawn(name, _ContainerActor)
         return self._actor_mesh
 
+    @traced("agentbox.container.start", _container_attrs)
     def start(self) -> None:
         """Start the Apptainer instance on the remote node."""
 
@@ -830,8 +847,10 @@ class Container(ExecutionTarget):
             self._apptainer_config_path,
         ).get()
         self._running = True
+        record_active("container", 1)
         self._register_with_machine()
 
+    @traced("agentbox.container.start", _container_attrs)
     async def astart(self) -> None:
         """Async-native counterpart of :meth:`start` (awaits the lifecycle RPCs)."""
 
@@ -865,6 +884,7 @@ class Container(ExecutionTarget):
             self._apptainer_config_path,
         )
         self._running = True
+        record_active("container", 1)
         self._register_with_machine()
 
     def _register_with_machine(self) -> None:
@@ -891,6 +911,7 @@ class Container(ExecutionTarget):
         actor, self._actor_mesh = self._actor_mesh, None
         return actor
 
+    @traced("agentbox.container.stop", _container_attrs)
     def stop(self) -> None:
         """Stop the Apptainer instance and clean up the staging directories.
 
@@ -917,6 +938,7 @@ class Container(ExecutionTarget):
                 self._apptainer_config_path,
             ).get()
             self._running = False
+            record_active("container", -1)
             self._unregister_from_machine()
 
         if self._staging_dir is not None:
@@ -947,6 +969,7 @@ class Container(ExecutionTarget):
         if first_error is not None:
             raise first_error
 
+    @traced("agentbox.container.stop", _container_attrs)
     async def astop(self) -> None:
         """Async-native counterpart of :meth:`stop` (awaits the cleanup RPCs)."""
         if self._actor_mesh is None and not self._needs_teardown():
@@ -965,6 +988,7 @@ class Container(ExecutionTarget):
                 self._apptainer_config_path,
             )
             self._running = False
+            record_active("container", -1)
             self._unregister_from_machine()
 
         if self._staging_dir is not None:
@@ -1093,6 +1117,7 @@ class Container(ExecutionTarget):
                 f"container file copy failed: {_subprocess_output_text(result.stderr)}"
             )
 
+    @traced("agentbox.container.upload", _upload_attrs)
     def upload(self, local_path: str, remote_path: str) -> None:
         staged, held = self._copy_paths(local_path)
         try:
@@ -1116,6 +1141,7 @@ class Container(ExecutionTarget):
                 logger.warning("Could not remove failed upload %s", held, exc_info=True)
             raise
 
+    @traced("agentbox.container.download", _download_attrs)
     def download(self, remote_path: str, local_path: str) -> None:
         staged, held = self._copy_paths(remote_path)
         try:
@@ -1131,6 +1157,7 @@ class Container(ExecutionTarget):
         finally:
             self._machine.run(["rm", "-rf", staged, held])
 
+    @traced("agentbox.container.upload", _upload_attrs)
     async def aupload(self, local_path: str, remote_path: str) -> None:
         """Async-native counterpart of :meth:`upload`."""
         staged, held = self._copy_paths(local_path)
@@ -1154,6 +1181,7 @@ class Container(ExecutionTarget):
                 logger.warning("Could not remove failed upload %s", held, exc_info=True)
             raise
 
+    @traced("agentbox.container.download", _download_attrs)
     async def adownload(self, remote_path: str, local_path: str) -> None:
         """Async-native counterpart of :meth:`download`."""
         staged, held = self._copy_paths(remote_path)
