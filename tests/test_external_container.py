@@ -368,19 +368,21 @@ class TestWorkerStartErrors:
     """start_instance must surface the apptainer error rather than hiding stderr."""
 
     @patch("subprocess.run")
-    def test_start_reraises_with_stderr(self, mock_run):
+    def test_start_reraises_with_stderr(self, mock_run, caplog):
         mock_run.side_effect = subprocess.CalledProcessError(
             returncode=255,
-            cmd=["apptainer"],
+            cmd=["apptainer", "instance", "start", "--env", "TOKEN=top-secret"],
             output="some stdout",
             stderr="FATAL: image not found",
         )
         start = endpoint_method(_ContainerActor, "start_instance")
         with pytest.raises(RuntimeError) as excinfo:
-            start(None, "missing.sif", "inst", [], {}, [])
+            start(None, "missing.sif", "inst", [], {"TOKEN": "top-secret"}, [])
         msg = str(excinfo.value)
         assert "FATAL: image not found" in msg  # stderr is surfaced
         assert "255" in msg
+        # The command line (raw --env values) stays out of the error and the log.
+        assert excinfo.value.__cause__ is None and "top-secret" not in caplog.text
 
     @patch("subprocess.run", side_effect=FileNotFoundError())
     def test_start_missing_binary_raises_apptainer_not_found(self, mock_run):
