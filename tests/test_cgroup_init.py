@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -55,7 +56,7 @@ import os
 import sys
 import time
 
-stage = sys.argv[2]
+stage = "exec" if sys.argv[1] == "exec" else sys.argv[2]
 environment = {
     key: os.environ.get(key)
     for key in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "HOST_SETTING")
@@ -76,28 +77,38 @@ if stage == "list":
 
 
 @pytest.mark.parametrize(
-    "start_args, address",
-    [([], None), (["--memory", "64M"], None), ([], "unix:abstract=custom-bus")],
+    "limits, address",
+    [
+        (None, None),
+        ((0.5, None, None), None),
+        ((0.5, None, None), "unix:abstract=custom-bus"),
+    ],
 )
 def test_launcher_environment_reaches_lifecycle_processes(
-    user_runtime, fake_apptainer, monkeypatch, start_args, address
+    user_runtime, fake_apptainer, monkeypatch, limits, address
 ):
+    monkeypatch.setattr("agentbox.cgroups.preflight_native_limits", lambda _env: None)
     if address is not None:
         monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", address)
     before = dict(os.environ)
     actor = _ContainerActor()
 
-    endpoint_method(_ContainerActor, "start_instance")(
-        actor, "image.sif", "inst", start_args, {}, [], 5
+    prefix = endpoint_method(_ContainerActor, "start_instance")(
+        actor, "image.sif", "inst", [], {}, [], 5, limits=limits
+    )
+    subprocess.run(
+        [*prefix, "apptainer", "exec", "instance://inst", "true"], check=True
     )
     endpoint_method(_ContainerActor, "stop_instance")(actor, "inst")
 
     launches = [json.loads(line) for line in fake_apptainer.read_text().splitlines()]
-    assert [launch["stage"] for launch in launches] == ["start", "stop", "list"]
+    assert [launch["stage"] for launch in launches] == ["start", "exec", "stop", "list"]
+    if limits is not None and address is None:
+        address = f"unix:path={user_runtime}/bus"
     for launch in launches:
         assert launch["env"] == {
             "XDG_RUNTIME_DIR": str(user_runtime),
-            "DBUS_SESSION_BUS_ADDRESS": address or f"unix:path={user_runtime}/bus",
+            "DBUS_SESSION_BUS_ADDRESS": address,
             "HOST_SETTING": "worker setup",
         }
     assert dict(os.environ) == before
@@ -107,11 +118,12 @@ def test_timeout_cleanup_uses_discovered_environment(
     user_runtime, fake_apptainer, monkeypatch
 ):
     monkeypatch.setenv("SIMULATE_BOOT_TIMEOUT", "1")
+    monkeypatch.setattr("agentbox.cgroups.preflight_native_limits", lambda _env: None)
     before = dict(os.environ)
     actor = _ContainerActor()
     with pytest.raises(RuntimeError, match="timed out"):
         endpoint_method(_ContainerActor, "start_instance")(
-            actor, "image.sif", "inst", [], {}, [], 1
+            actor, "image.sif", "inst", [], {}, [], 1, limits=(0.5, None, None)
         )
 
     launches = [json.loads(line) for line in fake_apptainer.read_text().splitlines()]
@@ -126,7 +138,7 @@ def test_timeout_cleanup_uses_discovered_environment(
 @pytest.mark.parametrize("address", ["unix:abstract=custom-bus", "unix:path=/missing"])
 def test_explicit_bus_address_survives_discovery(user_runtime, monkeypatch, address):
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", address)
-    assert _discover_apptainer_environment() is None
+    assert _discover_apptainer_environment()["DBUS_SESSION_BUS_ADDRESS"] == address
     assert os.environ["DBUS_SESSION_BUS_ADDRESS"] == address
 
 
@@ -147,7 +159,7 @@ def test_regular_file_cannot_replace_user_bus(user_runtime):
     bus.unlink()
     bus.write_text("a regular file")
 
-    assert _discover_apptainer_environment() is None
+    assert "DBUS_SESSION_BUS_ADDRESS" not in _discover_apptainer_environment()
     assert "DBUS_SESSION_BUS_ADDRESS" not in os.environ
 
 
@@ -157,4 +169,4 @@ def test_discovery_skips_unsupported_hosts(platform, uid):
         patch("agentbox.actors.container.sys.platform", platform),
         patch("os.geteuid", return_value=uid),
     ):
-        assert _discover_apptainer_environment() is None
+        assert _discover_apptainer_environment() == {}

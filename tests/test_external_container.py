@@ -308,6 +308,21 @@ def test_subprocess_output_text_marks_missing_stderr() -> None:
     assert _subprocess_output_text(None) == "(no stderr)"
 
 
+def test_worker_start_keeps_launcher_environment() -> None:
+    start = endpoint_method(_ContainerActor, "start_instance")
+    with (
+        patch("subprocess.run") as run,
+        patch("agentbox.actors.container._discover_apptainer_environment") as discover,
+        patch("agentbox.actors.container._prepare_cgroup_hook") as prepare,
+    ):
+        assert start(_ContainerActor(), "image.sif", "test-instance", [], {}, []) == []
+
+    run.assert_called_once()
+    assert run.call_args.kwargs.get("env") is None
+    discover.assert_not_called()
+    prepare.assert_not_called()
+
+
 def test_worker_applies_container_boot_timeout() -> None:
     start = endpoint_method(_ContainerActor, "start_instance")
     with patch("subprocess.run") as run:

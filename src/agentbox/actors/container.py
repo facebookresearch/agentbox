@@ -45,11 +45,7 @@ from agentbox.cgroups import (
     native_limit_args,
     within_cgroup,
 )
-from agentbox.env import (
-    discover_environment,
-    discover_systemd_user_environment,
-    EnvironmentDiscoverer,
-)
+from agentbox.env import discover_systemd_user_environment
 from agentbox.remote import tree_archive
 from agentbox.remote.file_transfer import FileCopyError
 from monarch.actor import Actor, endpoint, ProcMesh
@@ -384,24 +380,17 @@ class ApptainerOptions:
 # Shared Apptainer command builders
 
 
-def _discover_apptainer_environment() -> dict[str, str] | None:
-    """Build the env argument for Apptainer lifecycle subprocesses.
-
-    Fill missing XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS values so
-    rootless Linux Apptainer can contact an existing systemd user manager
-    and apply native resource limits.
-
-    Return the full host environment with discovered values, or None to use
-    subprocess's default environment inheritance. Leave os.environ unchanged.
-    """
-    discoverers: list[EnvironmentDiscoverer] = []
-    if sys.platform == "linux" and os.geteuid() != 0:
-        discoverers.append(discover_systemd_user_environment)
-    if not discoverers:
-        return None
-
-    environment = discover_environment(discoverers)
-    return environment if environment != os.environ else None
+def _discover_apptainer_environment() -> dict[str, str]:
+    """Get the worker's systemd connection settings for native limits."""
+    if sys.platform != "linux" or os.geteuid() == 0:
+        return {}
+    settings = {
+        key: os.environ[key]
+        for key in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
+        if os.environ.get(key)
+    }
+    settings.update(discover_systemd_user_environment(settings))
+    return settings
 
 
 def _apptainer_command(*args: str, config_path: str | None = None) -> list[str]:
@@ -520,8 +509,8 @@ class _ContainerActor(Actor):
         timeout: float | None = None,
         apptainer_config_path: str | None = None,
         limits: CgroupLimits | None = None,
-    ) -> str | None:
-        """Start an Apptainer instance on the remote node.
+    ) -> list[str]:
+        """Start an Apptainer instance and return the launcher prefix for execs.
 
         Args:
             image: Image path or URI passed to ``apptainer instance start``.
@@ -539,11 +528,20 @@ class _ContainerActor(Actor):
                 raise RuntimeError("Stop the instance before replacing its cgroup")
             # An earlier failed boot left its cgroup busy; retry the removal.
             self._cgroup_hook.cleanup()
-        launcher_env = _discover_apptainer_environment()
-        cgroup_hook = _prepare_cgroup_hook(
-            limits, launcher_env or os.environ, start_args
+        settings = _discover_apptainer_environment() if limits is not None else {}
+        cgroup_hook = (
+            _prepare_cgroup_hook(limits, {**os.environ, **settings}, start_args)
+            if limits is not None
+            else None
         )
-        self._launcher_env = launcher_env
+        if cgroup_hook is not None and cgroup_hook.path is not None:
+            settings = {}
+        self._launcher_env = {**os.environ, **settings} if settings else None
+        launcher_prefix = (
+            ["env", *(f"{key}={value}" for key, value in settings.items())]
+            if settings
+            else []
+        )
         self._cgroup_hook = cgroup_hook
         started_at = _time.monotonic()
         started = False
@@ -551,12 +549,13 @@ class _ContainerActor(Actor):
             cmd = _build_start_cmd(
                 image,
                 name,
-                start_args + cgroup_hook.native_args(),
+                start_args + (cgroup_hook.native_args() if cgroup_hook else []),
                 env,
                 binds,
                 apptainer_config_path=apptainer_config_path,
             )
-            cmd = cgroup_hook.wrap(cmd)
+            if cgroup_hook is not None:
+                cmd = cgroup_hook.wrap(cmd)
             logger.info(
                 "Container phase started phase=boot instance=%s "
                 "timeout_seconds=%s command=%s",
@@ -638,7 +637,7 @@ class _ContainerActor(Actor):
                 f"stdout:\n{stdout_s}\nstderr:\n{stderr_s}"
             ) from None  # its cause's command line holds raw --env values
         finally:
-            if not started:
+            if not started and cgroup_hook is not None:
                 try:
                     cgroup_hook.cleanup()
                 except OSError:
@@ -655,7 +654,7 @@ class _ContainerActor(Actor):
             elapsed,
             timeout,
         )
-        return cgroup_hook.path
+        return within_cgroup(cgroup_hook.path if cgroup_hook else None, launcher_prefix)
 
     @endpoint
     def stop_instance(
@@ -874,7 +873,7 @@ class Container(ExecutionTarget):
         self._apptainer_start_args: list[str] = self._options._base_start_args()
         limits = self._options._cgroup_limits()
         self._limit_args = (limits,) if limits is not None else ()
-        self._cgroup_path: str | None = None
+        self._launcher_prefix: list[str] = []
         self._env: dict[str, str] = dict(env) if env else {}
         # Warn about env vars that apptainer cannot handle via --env:
         #   - names containing "%%" (bash exported functions, e.g. BASH_FUNC_foo%%)
@@ -972,7 +971,7 @@ class Container(ExecutionTarget):
             self._limits_for_log(),
         )
 
-        cgroup = actor.start_instance.choose(
+        launcher_prefix = actor.start_instance.choose(
             self._image,
             self._instance_name,
             start_args,
@@ -982,7 +981,7 @@ class Container(ExecutionTarget):
             self._apptainer_config_path,
             *self._limit_args,
         ).get()
-        self._cgroup_path = cgroup if self._limit_args else None
+        self._launcher_prefix = launcher_prefix if self._limit_args else []
         self._running = True
         self._register_with_machine()
 
@@ -1010,7 +1009,7 @@ class Container(ExecutionTarget):
             self._limits_for_log(),
         )
 
-        cgroup = await actor.start_instance.choose(
+        launcher_prefix = await actor.start_instance.choose(
             self._image,
             self._instance_name,
             start_args,
@@ -1020,7 +1019,7 @@ class Container(ExecutionTarget):
             self._apptainer_config_path,
             *self._limit_args,
         )
-        self._cgroup_path = cgroup if self._limit_args else None
+        self._launcher_prefix = launcher_prefix if self._limit_args else []
         self._running = True
         self._register_with_machine()
 
@@ -1074,7 +1073,7 @@ class Container(ExecutionTarget):
                 self._apptainer_config_path,
             ).get()
             self._running = False
-            self._cgroup_path = None
+            self._launcher_prefix = []
             self._unregister_from_machine()
 
         if self._staging_dir is not None:
@@ -1123,7 +1122,7 @@ class Container(ExecutionTarget):
                 self._apptainer_config_path,
             )
             self._running = False
-            self._cgroup_path = None
+            self._launcher_prefix = []
             self._unregister_from_machine()
 
         if self._staging_dir is not None:
@@ -1173,7 +1172,7 @@ class Container(ExecutionTarget):
             env=env,
             cwd=cwd,
         )
-        return within_cgroup(self._cgroup_path, argv)
+        return self._launcher_prefix + argv
 
     @property
     def _proc_mesh_for_exec(self) -> ProcMesh:
@@ -1186,7 +1185,7 @@ class Container(ExecutionTarget):
         self, argv: list[str], env: dict[str, str] | None, cwd: str | None
     ) -> tuple[list[str], str | None]:
         # env/cwd apply inside the container via ``--env``/``--pwd``; the host
-        # ``apptainer`` launcher keeps the worker's own environment.
+        # launcher settings are applied separately on the worker.
         cmd = self._exec_prefix(env=env, cwd=cwd or self._cwd) + argv
         logger.debug(
             "Executing Apptainer command: %s", _format_apptainer_command_for_log(cmd)

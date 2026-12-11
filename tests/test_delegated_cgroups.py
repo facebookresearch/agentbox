@@ -248,7 +248,9 @@ def test_actor_cgroup_hook_wraps_start_and_cleans_up(tmp_path, monkeypatch, boot
         with pytest.raises(RuntimeError, match="boot failed"):
             start(*args, limits=(0.5, "512M", None))
     else:
-        assert start(*args, limits=(0.5, "512M", None)) == str(group)
+        assert start(*args, limits=(0.5, "512M", None)) == cgroups.within_cgroup(
+            str(group), []
+        )
         assert group.is_dir()
         endpoint_method(_ContainerActor, "stop_instance")(actor, "inst")
         assert commands[1:3] == [
@@ -268,15 +270,16 @@ async def test_worker_returned_cgroup_is_reused_for_exec(asynchronous):
     actor = MagicMock()
     box._actor_mesh = actor
     group = "/sys/fs/cgroup/delegated/agentbox-test"
+    prefix = cgroups.within_cgroup(group, [])
     if asynchronous:
         from unittest.mock import AsyncMock
 
         actor.create_staging_dir.choose = AsyncMock(return_value="/tmp/staging")
-        actor.start_instance.choose = AsyncMock(return_value=group)
+        actor.start_instance.choose = AsyncMock(return_value=prefix)
         await box.astart()
     else:
         actor.create_staging_dir.choose.return_value.get.return_value = "/tmp/staging"
-        actor.start_instance.choose.return_value.get.return_value = group
+        actor.start_instance.choose.return_value.get.return_value = prefix
         box.start()
     assert actor.start_instance.choose.call_args.args[-1] == (0.5, "128M", None)
     argv, _ = box._host_argv(["true"], None, None)
@@ -509,7 +512,7 @@ def test_start_retries_a_cgroup_left_by_a_failed_boot(tmp_path, monkeypatch):
     start = endpoint_method(_ContainerActor, "start_instance")
     assert start(
         actor, "image.sif", "inst", [], {}, [], limits=(0.5, None, None)
-    ) == str(fresh)
+    ) == cgroups.within_cgroup(str(fresh), [])
     assert not stale.exists()
 
     # A running instance keeps its cgroup, and a rejected start changes nothing.
