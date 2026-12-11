@@ -43,22 +43,9 @@ The exact command construction and validation live in
 
 ## CPU and memory limits
 
-Set `cpus` and `memory` to limit a container and its execs. AgentBox checks
-which resource limits the worker can enforce before starting the instance.
-See Apptainer's [resource limit documentation](https://apptainer.org/docs/user/main/cgroups.html#command-line-limit-flags)
-for the native implementation (which may depend on particular features of your
-system installation, such as cgroup v2, a systemd user manager, and a user D-Bus
-session). In addition to `mem`, the `memory_swap` setting matches Apptainer's
-[`--memory-swap`](https://apptainer.org/docs/user/main/cgroups.html#memory-limits)
-(memory plus swap, `"-1"` for unlimited); when unset, the container can also
-swap up to `memory`.
-
-If a rootless worker lacks Apptainer's native prerequisites, AgentBox currently falls back
-to a cgroup v2 subtree delegated to the worker's user, which must have the `cpu` and
-`memory` controllers enabled. This delegated mode creates a child cgroup per container.
-Either backend may require infrastructure changes to enable, and some platforms
-only delegate cgroups when the worker is launched with specific flags.
-Therefore, you should explicitly test that this feature works on your infrastructure.
+Set `cpus` and `memory` in `ApptainerOptions` to limit a container and its
+execs. `cpus` accepts fractions. Set `memory` to a positive size string in bytes
+or binary units, such as `"512M"` or `"0.5GiB"`.
 
 ```python
 from agentbox import ApptainerOptions, Container
@@ -74,6 +61,14 @@ with Container(machine, image="docker://python:3.12-slim", options=options) as b
     assert result.returncode != 0, "Expected the allocation to exceed the memory limit"
     print(f"Allocation exited with code {result.returncode}")
 ```
+
+`memory_swap` is the combined memory and swap limit. Set it equal to `memory`
+to disable swap, or use `"-1"` for unlimited swap. Leaving it unset or setting
+it to `"0"` allows as much swap as `memory` on workers with swap accounting.
+
+See [Apptainer's resource limit documentation](https://apptainer.org/docs/user/main/cgroups.html#command-line-limit-flags)
+for native limits. If native limits are unavailable on a rootless worker,
+enable cgroup v2 delegation using your site's worker options.
 
 ## Files
 
