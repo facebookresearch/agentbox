@@ -15,7 +15,7 @@
 
 """An AgentBox runtime for Verifiers 0.5.0: each runtime is a container leased from a pool.
 
-Verifiers runs an environment's agent and grader in a runtime ("box") and
+Verifiers runs an environment's agent and grader in a runtime and
 loads third-party runtimes by dotted path, so swapping ``vf.DockerConfig()``
 for :class:`AgentBoxRuntimeConfig` puts every rollout in an AgentBox
 container leased from a container pool (``agentbox.applications.container_pool``);
@@ -31,9 +31,9 @@ the environment, taskset, harness and grading stay stock. Per rollout,
 The pool's URL and token come from the service file named by
 ``$AGENTBOX_CONTAINER_POOL_FILE`` (or ``$AGENTBOX_CONTAINER_POOL_URL`` and
 ``$AGENTBOX_CONTAINER_POOL_TOKEN``); they are never stored in the runtime
-config, which Verifiers copies into traces. Verifiers' in-box relay runs on
-these boxes, started detached, and connects through the box's proxy; see
-``_relay.py``.
+config, which Verifiers copies into traces. Verifiers' in-container relay runs
+on these containers, started detached, and connects through the container's
+proxy; see ``_relay.py``.
 
 Verifiers is not an AgentBox dependency; this module needs ``verifiers==0.5.0``
 installed.
@@ -68,7 +68,7 @@ _DETACH = (
     'else "$@" >> "$log" 2>&1 < /dev/null & fi'
 )
 
-# Under --fakeroot the box's root can't chown to host uids it doesn't map, so
+# Under --fakeroot the container's root can't chown to host uids it doesn't map, so
 # GNU tar's default "restore ownership as root" fails; Harbor stages tests with
 # tar. The task's own environment may still override it.
 DEFAULT_COMMAND_ENV = {"TAR_OPTIONS": "--no-same-owner"}
@@ -85,7 +85,7 @@ class AgentBoxRuntimeConfig(CustomRuntimeConfig):
     image: str = ""
     """The task's image: a Docker reference, or anything the pool's hooks accept."""
     workdir: str | None = None
-    """Working directory for commands; by default the one the pool gives the box."""
+    """Working directory for commands; by default the one the pool gives the container."""
     cpu: float | None = None
     """CPU cores the task declares (a hint for the pool, e.g. for cgroup caps)."""
     memory: float | None = None
@@ -130,7 +130,7 @@ class AgentBoxBackend(RuntimeBackend):
     is_local = False
 
     def __init__(self, config: AgentBoxRuntimeConfig, name: str | None = None) -> None:
-        _relay.install()  # before this box's rollout creates its relay
+        _relay.install()  # before this container's rollout creates its relay
         super().__init__(name)
         self.config = config
         self.info = CustomRuntimeInfo(**config.model_dump())
@@ -194,9 +194,9 @@ class AgentBoxBackend(RuntimeBackend):
     async def run_background(
         self, runtime: Runtime, argv: list[str], env: dict[str, str], log: str
     ) -> None:
-        """Start *argv* detached in the box with its output in *log*, and
-        return; it runs until it exits or the box is released (Verifiers
-        starts its in-box relay and MCP tool servers this way)."""
+        """Start *argv* detached in the container with its output in *log*, and
+        return; it runs until it exits or the container is released (Verifiers
+        starts its in-container relay and MCP tool servers this way)."""
         result = await self._require_ref().arun(
             ["sh", "-c", _DETACH, "sh", log, *argv],
             cwd=self._workdir,

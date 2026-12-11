@@ -13,4 +13,4 @@ of AgentBox's core:
 |---|---|
 | [`container_pool`](container_pool/) | Leases containers to any process over a REST API (e.g. RL rollout workers) |
 | [`private_network`](private_network/) | Gives containers their own network namespace, with internet access through a per-host proxy |
-| [`verifiers_runtime`](verifiers_runtime/) | A Verifiers runtime whose boxes are containers leased from a container pool |
+| [`verifiers_runtime`](verifiers_runtime/) | A Verifiers runtime on containers leased from a container pool |

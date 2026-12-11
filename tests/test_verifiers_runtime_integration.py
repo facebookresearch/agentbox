@@ -151,7 +151,7 @@ async def test_reference_solution_is_graded_through_the_service(
         if isinstance(reward, dict):
             reward = reward["reward"]
         assert reward == 1.0
-        # Teardown released the box (the service stops it in the background).
+        # Teardown released the container (the service stops it in the background).
         for _ in range(120):
             if handle.status().in_use == 0:
                 break

@@ -13,7 +13,7 @@
 # limitations under the License.
 
 
-"""A Verifiers runtime whose boxes are containers leased from an AgentBox container pool.
+"""A Verifiers runtime on containers leased from an AgentBox container pool.
 
 See ``README.md`` in this directory. Needs ``verifiers==0.5.0``.
 """

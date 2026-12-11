@@ -12,14 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Verifiers 0.5.0's in-box relay connects through the box's proxy.
+"""Verifiers 0.5.0's in-container relay connects through the container's proxy.
 
-Verifiers 0.5.0 starts a relay in every remote box: the harness calls the relay
-on the box's ``127.0.0.1``, and the relay forwards to the interception server.
-The relay is a program Verifiers uploads into the box (``RELAY_SOURCE``, its
-``server.py``), and it opens its upstream connections with plain
-``http.client``, which ignores ``HTTP(S)_PROXY``: in a box with a private
-network, whose only way out is its proxy, it can't reach the server.
+Verifiers 0.5.0 starts a relay in every remote container: the harness calls the
+relay on the container's ``127.0.0.1``, and the relay forwards to the
+interception server. The relay is a program Verifiers uploads into the container
+(``RELAY_SOURCE``, its ``server.py``), and it opens its upstream connections
+with plain ``http.client``, which ignores ``HTTP(S)_PROXY``: in a container with
+a private network, whose only way out is its proxy, it can't reach the server.
 
 :func:`install` swaps ``RELAY_SOURCE`` for a copy whose ``Config.connection``
 honors ``HTTP(S)_PROXY`` and ``NO_PROXY``: when a proxy applies to the upstream,
@@ -28,7 +28,7 @@ otherwise it is the stock direct connection. The copy is the change we would
 propose to Verifiers itself (a ``proxy_for`` helper and the new
 ``Config.connection``), so it can go once Verifiers has it; like any relay that
 honors the proxy variables, it applies to every relay in the process, not only
-on AgentBox boxes.
+on AgentBox containers.
 
 With the relay running, an agent's ``pkill -f python`` also kills the relay,
 and Verifiers then records the harness's death as the relay's failure ("the
@@ -37,7 +37,7 @@ relay exited", a ``RelayError``) rather than a ``HarnessError``.
 on a request (``upstream unreachable ...``) is still reported.
 
 ``AgentBoxBackend.__init__`` installs it, so it is in place before any rollout
-on an AgentBox box creates its relay.
+on an AgentBox container creates its relay.
 """
 
 from __future__ import annotations
@@ -148,13 +148,13 @@ def install() -> None:
         version = importlib.metadata.version("verifiers")
         if version != CHECKED_VERSION:
             logger.warning(
-                "Patching Verifiers' in-box relay to use HTTP(S)_PROXY; checked "
+                "Patching Verifiers' in-container relay to use HTTP(S)_PROXY; checked "
                 "against Verifiers %s, not %s",
                 CHECKED_VERSION,
                 version,
             )
         relay.RELAY_SOURCE = patched_source(relay.RELAY_SOURCE)
-        logger.info("Verifiers' in-box relay connects through HTTP(S)_PROXY")
+        logger.info("Verifiers' in-container relay connects through HTTP(S)_PROXY")
     failure = relay.Relay.failure
     if getattr(failure, "agentbox_keeps_harness_error", False):
         return
