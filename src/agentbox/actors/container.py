@@ -40,6 +40,7 @@ from agentbox.actors.target import ExecutionTarget
 from agentbox.cgroups import (
     _CgroupHook,
     _prepare_cgroup_hook,
+    _SLURM_JOB_ID_ENV,
     CgroupLimits,
     MANAGED_LIMIT_FLAGS,
     native_limit_args,
@@ -534,14 +535,20 @@ class _ContainerActor(Actor):
                 raise RuntimeError("Stop the instance before replacing its cgroup")
             # An earlier failed boot left its cgroup busy; retry the removal.
             self._cgroup_hook.cleanup()
-        settings = _discover_apptainer_environment() if limits is not None else {}
+        settings = (
+            _discover_apptainer_environment()
+            if limits is not None and _SLURM_JOB_ID_ENV not in os.environ
+            else {}
+        )
         cgroup_hook = (
             _prepare_cgroup_hook(limits, {**os.environ, **settings}, start_args)
             if limits is not None
             else None
         )
         if cgroup_hook is not None and cgroup_hook.path is not None:
-            settings = {}
+            # Without limit flags Apptainer can still create a systemd scope
+            # for instance stats. Disable that for delegated launches.
+            settings = {"DBUS_SESSION_BUS_ADDRESS": ""}
         self._launcher_env = {**os.environ, **settings} if settings else None
         launcher_prefix = (
             ["env", *(f"{key}={value}" for key, value in settings.items())]

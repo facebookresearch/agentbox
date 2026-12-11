@@ -29,14 +29,14 @@ from agentbox.actors.container import _ContainerActor
 @pytest.fixture
 def hierarchy(tmp_path, monkeypatch):
     mount = tmp_path / "custom cgroup mount"
-    parent = mount / "delegated"
+    parent = mount / "job_1234"
     current = parent / "workload"
     current.mkdir(parents=True)
     (current / "cgroup.procs").touch()
     (parent / "cgroup.procs").touch()
     (parent / "cgroup.subtree_control").write_text("cpu memory")
     membership = tmp_path / "cgroup"
-    membership.write_text("0::/service/delegated/workload\n")
+    membership.write_text("0::/service/job_1234/workload\n")
     mountinfo = tmp_path / "mountinfo"
     encoded = str(mount).replace(" ", r"\040")
     mountinfo.write_text(f"29 24 0:26 /service {encoded} rw - cgroup2 cgroup rw\n")
@@ -53,7 +53,7 @@ def hierarchy(tmp_path, monkeypatch):
 def test_delegated_limits_create_and_remove_only_a_child(hierarchy, monkeypatch):
     writes = []
     monkeypatch.setattr(cgroups, "_set_control", lambda *args: writes.append(args))
-    child = Path(cgroups.create_delegated_cgroup(0.5, 512 << 20))
+    child = Path(cgroups.create_delegated_cgroup(0.5, 512 << 20, job_id="1234"))
     assert child.parent == hierarchy
     assert child.is_dir()
     assert writes == [
@@ -68,8 +68,8 @@ def test_delegated_limits_create_and_remove_only_a_child(hierarchy, monkeypatch)
 
 def test_delegated_limits_require_controllers_and_never_enable_them(hierarchy):
     (hierarchy / "cgroup.subtree_control").write_text("memory")
-    with pytest.raises(RuntimeError, match="no enabled cpu controller"):
-        cgroups.create_delegated_cgroup(0.5, 512 << 20)
+    with pytest.raises(RuntimeError, match="with cpu, memory enabled"):
+        cgroups.create_delegated_cgroup(0.5, 512 << 20, job_id="1234")
     assert (hierarchy / "cgroup.subtree_control").read_text() == "memory"
     assert not list(hierarchy.glob("agentbox-*"))
 
@@ -80,7 +80,7 @@ def test_delegated_limits_clean_up_if_setting_a_limit_fails(hierarchy, monkeypat
 
     monkeypatch.setattr(cgroups, "_set_control", denied)
     with pytest.raises(PermissionError, match="cannot write cpu.max"):
-        cgroups.create_delegated_cgroup(0.5, None)
+        cgroups.create_delegated_cgroup(0.5, None, job_id="1234")
     assert not list(hierarchy.glob("agentbox-*"))
 
 
@@ -118,20 +118,33 @@ def test_native_preflight_rejects_missing_systemd(hierarchy, tmp_path, monkeypat
 def test_delegation_skips_a_read_only_mount(hierarchy):
     mountinfo = cgroups._PROC_MOUNTINFO
     mountinfo.write_text(mountinfo.read_text().replace(" rw - ", " ro - "))
-    with pytest.raises(RuntimeError, match="No writable cgroup v2 subtree"):
-        cgroups.create_delegated_cgroup(0.5, None)
+    with pytest.raises(RuntimeError, match="writable cgroup v2 delegation"):
+        cgroups.create_delegated_cgroup(0.5, None, job_id="1234")
     assert not list(hierarchy.glob("agentbox-*"))
 
 
-def test_delegation_does_not_use_the_hierarchy_root(hierarchy):
-    mount = hierarchy.parent
-    (mount / "cgroup.procs").touch()
-    (mount / "cgroup.subtree_control").write_text("cpu memory")
-    mountinfo = cgroups._PROC_MOUNTINFO
-    mountinfo.write_text(mountinfo.read_text().replace(" /service ", " / "))
-    cgroups._PROC_CGROUP.write_text("0::/\n")
-    with pytest.raises(RuntimeError, match="No writable cgroup v2 subtree"):
-        cgroups.create_delegated_cgroup(0.5, None)
+@pytest.mark.parametrize("job_id", ["123", "12345"])
+def test_delegation_requires_exact_job_membership(hierarchy, job_id):
+    with pytest.raises(RuntimeError, match="Cannot verify the worker's Slurm job"):
+        cgroups.create_delegated_cgroup(0.5, None, job_id=job_id)
+    assert not list(hierarchy.glob("agentbox-*"))
+
+
+def test_delegation_supports_mount_of_job_subtree(hierarchy, monkeypatch):
+    step = hierarchy / "step_0"
+    current = step / "workload"
+    current.mkdir(parents=True)
+    (current / "cgroup.procs").touch()
+    (step / "cgroup.procs").touch()
+    (step / "cgroup.subtree_control").write_text("cpu memory")
+    cgroups._PROC_CGROUP.write_text("0::/service/job_1234/step_0/workload\n")
+    encoded = str(step).replace(" ", r"\040")
+    cgroups._PROC_MOUNTINFO.write_text(
+        f"29 24 0:26 /service/job_1234/step_0 {encoded} rw - cgroup2 cgroup rw\n"
+    )
+    monkeypatch.setattr(cgroups, "_set_control", lambda *args: None)
+    child = Path(cgroups.create_delegated_cgroup(0.5, None, job_id="1234"))
+    assert child.parent == step
 
 
 def test_native_strategy_is_preferred_when_supported(hierarchy, tmp_path, monkeypatch):
@@ -154,6 +167,8 @@ def test_native_strategy_is_preferred_when_supported(hierarchy, tmp_path, monkey
 
 
 def test_actor_checks_native_limits_before_running_apptainer(monkeypatch):
+    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
+
     def unavailable(_env):
         raise RuntimeError("native limits unavailable")
 
@@ -167,27 +182,50 @@ def test_actor_checks_native_limits_before_running_apptainer(monkeypatch):
     run.assert_not_called()
 
 
-def _missing_systemd(_env):
-    raise cgroups._NativeLimitsUnavailable("systemd is not running as init")
+@pytest.fixture
+def configured_delegation(monkeypatch):
+    monkeypatch.setenv("SLURM_JOB_ID", "1234")
+    monkeypatch.setattr(os, "geteuid", lambda: 1234)
+    preflight = MagicMock(
+        side_effect=AssertionError("delegation should skip preflight")
+    )
+    monkeypatch.setattr(cgroups, "preflight_native_limits", preflight)
+
+
+def test_unlimited_slurm_start_does_not_require_delegation(
+    configured_delegation, monkeypatch
+):
+    discover = MagicMock(side_effect=AssertionError("unexpected cgroup discovery"))
+    monkeypatch.setattr(cgroups, "_delegated_parent", discover)
+    run = MagicMock()
+    monkeypatch.setattr(subprocess, "run", run)
+
+    endpoint_method(_ContainerActor, "start_instance")(
+        _ContainerActor(), "image.sif", "inst", [], {}, []
+    )
+
+    discover.assert_not_called()
+    run.assert_called_once()
+    assert run.call_args.args[0][:3] == ["apptainer", "instance", "start"]
 
 
 @pytest.mark.parametrize(
-    "start_args, expected",
-    [([], "no delegation"), (["--cpu-shares=2"], "cannot be mixed")],
+    "start_args, error, expected",
+    [
+        ([], RuntimeError, "no delegation"),
+        (["--cpu-shares=2"], ValueError, "cannot be mixed"),
+    ],
 )
-def test_unavailable_strategy_never_starts_an_unlimited_instance(
-    monkeypatch, start_args, expected
+def test_unavailable_delegation_never_starts_an_unlimited_instance(
+    configured_delegation, monkeypatch, start_args, error, expected
 ):
-    def not_delegated(*_limits):
+    def not_delegated(*_limits, **_kwargs):
         raise RuntimeError("no delegation")
 
     run = MagicMock()
-    monkeypatch.setattr(cgroups, "preflight_native_limits", _missing_systemd)
     monkeypatch.setattr(cgroups, "create_delegated_cgroup", not_delegated)
     monkeypatch.setattr(subprocess, "run", run)
-    with pytest.raises(
-        RuntimeError, match=f"systemd.*delegated limits unavailable:.*{expected}"
-    ):
+    with pytest.raises(error, match=expected):
         endpoint_method(_ContainerActor, "start_instance")(
             _ContainerActor(),
             "image.sif",
@@ -202,6 +240,7 @@ def test_unavailable_strategy_never_starts_an_unlimited_instance(
 
 def test_native_launch_failure_does_not_retry_with_delegation(monkeypatch):
     delegated = MagicMock()
+    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
     monkeypatch.setattr(cgroups, "preflight_native_limits", lambda _env: None)
     monkeypatch.setattr(cgroups, "create_delegated_cgroup", delegated)
     run = MagicMock(
@@ -236,15 +275,19 @@ def test_native_launch_failure_does_not_retry_with_delegation(monkeypatch):
 
 
 @pytest.mark.parametrize("boot_fails", [False, True])
-def test_actor_cgroup_hook_wraps_start_and_cleans_up(tmp_path, monkeypatch, boot_fails):
+def test_actor_cgroup_hook_wraps_start_and_cleans_up(
+    configured_delegation, tmp_path, monkeypatch, boot_fails
+):
     group = tmp_path / "instance-cgroup"
     group.mkdir()
-    monkeypatch.setattr(cgroups, "preflight_native_limits", _missing_systemd)
-    monkeypatch.setattr(cgroups, "create_delegated_cgroup", lambda *_args: str(group))
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:abstract=worker-bus")
+    create = MagicMock(return_value=str(group))
+    monkeypatch.setattr(cgroups, "create_delegated_cgroup", create)
     commands = []
 
     def run(argv, **_kwargs):
         commands.append(argv)
+        assert _kwargs["env"]["DBUS_SESSION_BUS_ADDRESS"] == ""
         if boot_fails:
             raise subprocess.CalledProcessError(1, argv, stderr="boot failed")
         return subprocess.CompletedProcess(argv, 0, '{"instances": []}', "")
@@ -258,7 +301,7 @@ def test_actor_cgroup_hook_wraps_start_and_cleans_up(tmp_path, monkeypatch, boot
             start(*args, limits=(0.5, 512 << 20, None))
     else:
         assert start(*args, limits=(0.5, 512 << 20, None)) == cgroups.within_cgroup(
-            str(group), []
+            str(group), ["env", "DBUS_SESSION_BUS_ADDRESS="]
         )
         assert group.is_dir()
         endpoint_method(_ContainerActor, "stop_instance")(actor, "inst")
@@ -267,6 +310,8 @@ def test_actor_cgroup_hook_wraps_start_and_cleans_up(tmp_path, monkeypatch, boot
             ["apptainer", "instance", "list", "--json"],
         ]
     assert commands[0][4:8] == [str(group), "apptainer", "instance", "start"]
+    create.assert_called_once_with(0.5, 512 << 20, None, job_id="1234")
+    assert os.environ["DBUS_SESSION_BUS_ADDRESS"] == "unix:abstract=worker-bus"
     assert not group.exists()
 
 
@@ -296,25 +341,22 @@ async def test_worker_returned_cgroup_is_reused_for_exec(asynchronous):
     assert argv[-1] == "true"
 
 
-def test_delegation_skips_the_workers_own_cgroup(hierarchy, monkeypatch):
-    # systemd user delegation: the worker's leaf is writable but holds processes.
+def test_delegation_rejects_the_workers_own_cgroup(hierarchy, monkeypatch):
     monkeypatch.setattr(os, "access", lambda p, mode: True)
-    (hierarchy / "workload" / "cgroup.subtree_control").write_text("")
-    monkeypatch.setattr(cgroups, "_set_control", lambda *args: None)
-    child = Path(cgroups.create_delegated_cgroup(0.5, None))
-    assert child.parent == hierarchy
+    (hierarchy / "cgroup.subtree_control").write_text("memory")
+    (hierarchy / "workload" / "cgroup.subtree_control").write_text("cpu memory")
+    with pytest.raises(RuntimeError, match="No writable cgroup v2 delegation"):
+        cgroups.create_delegated_cgroup(0.5, None, job_id="1234")
 
 
-def test_delegation_continues_past_ancestors_without_controllers(
-    hierarchy, monkeypatch
-):
+def test_delegation_never_moves_above_the_job_root(hierarchy):
     (hierarchy / "cgroup.subtree_control").write_text("memory")
     mount = hierarchy.parent
     (mount / "cgroup.procs").touch()
     (mount / "cgroup.subtree_control").write_text("cpu memory")
-    monkeypatch.setattr(cgroups, "_set_control", lambda *args: None)
-    child = Path(cgroups.create_delegated_cgroup(0.5, None))
-    assert child.parent == mount
+    with pytest.raises(RuntimeError, match="with cpu enabled"):
+        cgroups.create_delegated_cgroup(0.5, None, job_id="1234")
+    assert not list(mount.glob("agentbox-*"))
     assert not list(hierarchy.glob("agentbox-*"))
 
 
@@ -324,7 +366,7 @@ def test_delegated_swap_matches_apptainer_memory_swap(hierarchy, monkeypatch):
     monkeypatch.setattr(cgroups, "_has_swap_accounting", lambda _group: True)
     for memory_swap in (None, "0", "768M", "512M", "-1"):
         memory, swap = cgroups.parse_memory_limits("512M", memory_swap)
-        cgroups.create_delegated_cgroup(None, memory, swap)
+        cgroups.create_delegated_cgroup(None, memory, swap, job_id="1234")
     assert [w for w in writes if w[0] == "memory.swap.max"] == [
         ("memory.swap.max", str(512 * 1024**2)),  # Unset: swap up to memory.
         ("memory.swap.max", str(512 * 1024**2)),
@@ -486,11 +528,12 @@ def test_removal_reports_a_cgroup_that_stays_busy(tmp_path, monkeypatch):
     assert group.exists()
 
 
-def test_command_build_failure_removes_the_cgroup(tmp_path, monkeypatch):
+def test_command_build_failure_removes_the_cgroup(
+    configured_delegation, tmp_path, monkeypatch
+):
     group = tmp_path / "instance-cgroup"
     group.mkdir()
-    monkeypatch.setattr(cgroups, "preflight_native_limits", _missing_systemd)
-    monkeypatch.setattr(cgroups, "create_delegated_cgroup", lambda *_args: str(group))
+    monkeypatch.setattr(cgroups, "create_delegated_cgroup", lambda *a, **kw: str(group))
 
     def broken(*_args, **_kwargs):
         raise ValueError("bad start command")
@@ -505,12 +548,13 @@ def test_command_build_failure_removes_the_cgroup(tmp_path, monkeypatch):
     assert actor._cgroup_hook.path is None
 
 
-def test_start_retries_a_cgroup_left_by_a_failed_boot(tmp_path, monkeypatch):
+def test_start_retries_a_cgroup_left_by_a_failed_boot(
+    configured_delegation, tmp_path, monkeypatch
+):
     stale, fresh = tmp_path / "stale", tmp_path / "fresh"
     stale.mkdir()
     fresh.mkdir()
-    monkeypatch.setattr(cgroups, "preflight_native_limits", _missing_systemd)
-    monkeypatch.setattr(cgroups, "create_delegated_cgroup", lambda *_args: str(fresh))
+    monkeypatch.setattr(cgroups, "create_delegated_cgroup", lambda *a, **kw: str(fresh))
     monkeypatch.setattr(
         subprocess, "run", lambda argv, **_kw: subprocess.CompletedProcess(argv, 0)
     )
@@ -520,7 +564,7 @@ def test_start_retries_a_cgroup_left_by_a_failed_boot(tmp_path, monkeypatch):
     start = endpoint_method(_ContainerActor, "start_instance")
     assert start(
         actor, "image.sif", "inst", [], {}, [], limits=(0.5, None, None)
-    ) == cgroups.within_cgroup(str(fresh), [])
+    ) == cgroups.within_cgroup(str(fresh), ["env", "DBUS_SESSION_BUS_ADDRESS="])
     assert not stale.exists()
 
     # A running instance keeps its cgroup, and a rejected start changes nothing.
@@ -540,8 +584,8 @@ def test_only_an_explicit_swap_limit_requires_swap_accounting(hierarchy, monkeyp
         lambda path, name, value: name == "memory.swap.max"
         and set_control(path, name, value),
     )
-    child = cgroups.create_delegated_cgroup(None, 512 << 20)
+    child = cgroups.create_delegated_cgroup(None, 512 << 20, job_id="1234")
     cgroups.remove_delegated_cgroup(child)
     with pytest.raises(FileNotFoundError, match="memory.swap.max"):
-        cgroups.create_delegated_cgroup(None, 512 << 20, 1 << 30)
+        cgroups.create_delegated_cgroup(None, 512 << 20, 1 << 30, job_id="1234")
     assert not list(hierarchy.glob("agentbox-*"))
