@@ -99,11 +99,11 @@ def _check_containers(
         Container(machine, image, options=userns, env=env) as b,
     ):
         print("Containers started.")
-        for name, box in (("a", a), ("b", b)):
-            network.attach(box)
-            box.spawn(["sh", "-c", SERVE.format(name=name)])
-        for name, box in (("a", a), ("b", b)):
-            _check(box, "http://127.0.0.1:8000/name", name, f"own port ({name})")
+        for name, container in (("a", a), ("b", b)):
+            network.attach(container)
+            container.spawn(["sh", "-c", SERVE.format(name=name)])
+        for name, container in (("a", a), ("b", b)):
+            _check(container, "http://127.0.0.1:8000/name", name, f"own port ({name})")
         pypi = "https://pypi.org/simple/pip/"  # retried: a remote site may fail transiently
         _check(a, pypi, "<!DOCTYPE html>", "internet", attempts=3)
         _check(a, worker_url, "hello from the worker", "proxied egress")
@@ -149,7 +149,7 @@ def _url_host(address: str) -> str:
 
 
 def _check(
-    box: Container,
+    container: Container,
     url: str,
     expected: str,
     label: str,
@@ -157,7 +157,7 @@ def _check(
     attempts: int = 1,
 ) -> None:
     for attempt in range(attempts):
-        result = box.run(["python3", "-c", FETCH, url], env=env, timeout=120)
+        result = container.run(["python3", "-c", FETCH, url], env=env, timeout=120)
         if result.stdout.strip().startswith(expected):
             print(f"  [PASS] {label}")
             return
