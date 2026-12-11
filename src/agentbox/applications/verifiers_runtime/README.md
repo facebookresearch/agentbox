@@ -1,7 +1,7 @@
 # Verifiers runtime
 
 A runtime for [Verifiers](https://github.com/PrimeIntellect-ai/verifiers) 0.5.0
-whose boxes are AgentBox containers leased from a
+that runs each rollout in an AgentBox container leased from a
 [container pool](../container_pool/README.md): each rollout's agent and grader
 run in their own container, and the environment, taskset, harness and grading
 stay stock. Any trainer or evaluation that uses Verifiers can use it. Status:
@@ -29,17 +29,17 @@ A bare Docker reference (`alexgshaw/fix-git:20251031`) is requested as
 map it to something else instead: the pool's `StockContainerHooks` use a prebuilt
 SIF per host architecture.
 Commands run in the task's working directory if Verifiers gives one, else in
-the one the pool gives the box.
+the one the pool gives the container.
 
-Model traffic: Verifiers 0.5.0 starts a relay in each remote box and points
+Model traffic: Verifiers 0.5.0 starts a relay in each remote container and points
 the harness at it; the relay forwards to the interception server. This runtime
 starts it as a detached background process. The relay ignores `HTTP(S)_PROXY`,
 so `AgentBoxBackend` swaps the relay program Verifiers uploads
 (`verifiers.v1.interception.relay.RELAY_SOURCE`) for a copy whose upstream
-connection honors `HTTP(S)_PROXY` and `NO_PROXY`: in a box with a private
-network it tunnels to the server through the box's proxy (`CONNECT`); without
+connection honors `HTTP(S)_PROXY` and `NO_PROXY`: in a container with a private
+network it tunnels to the server through the container's proxy (`CONNECT`); without
 proxy variables it is the stock relay. The swap applies to every relay in the
-process (other runtimes' sandboxes that set proxy variables too). With
+process (other runtimes that set proxy variables too). With
 `PrivateNetwork(upstream=...)`, the upstream proxy must allow `CONNECT` to the
 interception server's port (Squid-like proxies allow only 443 by default), and
 the interception host must not be a loopback address. An agent's
@@ -48,5 +48,5 @@ rollouts instead of Verifiers' "the relay exited". See [`_relay.py`](_relay.py).
 
 Limits: no streaming `exec` (Terminus and Harbor grading don't need it;
 background processes start detached); no memory snapshots, so Verifiers turns
-its rollout checkpoints off for this runtime (and logs that once); the box's
+its rollout checkpoints off for this runtime (and logs that once); the container's
 output is decoded leniently, as Verifiers' own backends do.
