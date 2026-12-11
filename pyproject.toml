@@ -114,5 +114,7 @@ markers = [
 # executable scripts (with test_*-named functions and __main__ entrypoints)
 # that are run explicitly, not as part of `pytest`.
 testpaths = ["tests"]
+# The RL examples (examples/rl/) import as `rl.*`, with examples/ on the path.
+pythonpath = ["examples"]
 # Fail a hung test instead of stalling the whole run.
 timeout = 120
