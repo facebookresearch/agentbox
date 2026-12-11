@@ -13,7 +13,7 @@
 # limitations under the License.
 
 
-"""Tests for the Verifiers runtime application (AgentBox container pool boxes).
+"""Tests for the Verifiers runtime application (AgentBox container pool containers).
 
 The pool client is a stand-in; the Verifiers side is real
 (``verifiers==0.5.0``, skipped when not installed).
@@ -185,7 +185,7 @@ async def test_missing_image_fails_before_leasing(client: FakeClient) -> None:
     assert not client.acquired
 
 
-async def test_interrupted_teardown_leaves_the_box_to_cleanup(
+async def test_interrupted_teardown_leaves_the_container_to_cleanup(
     client: FakeClient,
 ) -> None:
     backend = make_backend()
@@ -239,9 +239,10 @@ async def test_cleanup_releases_synchronously(client: FakeClient) -> None:
     assert not client.released
 
 
-# Verifiers' in-box relay runs on AgentBox boxes and connects through the box's
-# proxy (``_relay.py``). The tests below run it for real: a stand-in box runs
-# commands locally, and a recording proxy is the only way to the upstream.
+# Verifiers' in-container relay runs on AgentBox containers and connects through
+# the container's proxy (``_relay.py``). The tests below run it for real: a
+# stand-in container runs commands locally, and a recording proxy is the only way
+# to the upstream.
 
 from agentbox.applications.verifiers_runtime import _relay  # noqa: E402
 from verifiers.v1.configs.harness import HarnessConfig  # noqa: E402
@@ -323,7 +324,7 @@ def _pipe(source: socket.socket, sink: socket.socket) -> None:
 
 
 class LocalRef(FakeRef):
-    """A box stand-in that really runs commands, locally, with the box's
+    """A container stand-in that really runs commands, locally, with the container's
     environment (*env*); Verifiers' uv step resolves to this interpreter."""
 
     def __init__(self, root: Path, env: dict[str, str]) -> None:
@@ -355,13 +356,13 @@ class LocalRef(FakeRef):
         Path(path).write_bytes(data)
 
 
-class Box:
-    """The world of one end-to-end test: a stand-in box behind a recording
+class World:
+    """The world of one end-to-end test: a stand-in container behind a recording
     proxy, and an interception server it reaches only through that proxy."""
 
     def __init__(self, tmp_path: Path, monkeypatch: Any) -> None:
         self.interception_port = _free_port()
-        # The URL boxes are told: nothing listens there (direct connections are
+        # The URL containers are told: nothing listens there (direct connections are
         # refused); the proxy maps it to the interception server.
         self.trap = ("127.0.0.2", _free_port())
         self.url = f"http://{self.trap[0]}:{self.trap[1]}"
@@ -390,7 +391,7 @@ class Box:
 
 
 class _ProbeHarness(Harness[HarnessConfig]):
-    """Stands in for a harness program in the box: one chat completion against the
+    """Stands in for a harness program in the container: one chat completion against the
     endpoint Verifiers hands it (``launch_result`` replaces it, to fail;
     ``kill_relay`` first kills the rollout's relay, as an agent's pkill would)."""
 
@@ -428,10 +429,10 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-async def _rollout(monkeypatch: Any, box: Box) -> Any:
-    """One real Verifiers rollout on an AgentBox box (*box*), whose harness calls
-    a stub model through the relay, the box's proxy, and a real interception
-    server on a custom tunnel."""
+async def _rollout(monkeypatch: Any, world: World) -> Any:
+    """One real Verifiers rollout in *world*'s stand-in AgentBox container, whose
+    harness calls a stub model through the relay, the container's proxy, and a real
+    interception server on a custom tunnel."""
     import types
 
     from aiohttp import web
@@ -458,7 +459,7 @@ async def _rollout(monkeypatch: Any, box: Box) -> Any:
     model = web.AppRunner(app)
     await model.setup()
     await web.TCPSite(model, "127.0.0.1", model_port).start()
-    tunnel = CustomTunnelConfig(url=box.url, port=box.interception_port)
+    tunnel = CustomTunnelConfig(url=world.url, port=world.interception_port)
     server = InterceptionServer(
         InterceptionServerConfig(tunnel=tunnel), requires_tunnel=True
     )
@@ -478,26 +479,26 @@ async def _rollout(monkeypatch: Any, box: Box) -> Any:
             )
     finally:
         await model.cleanup()
-        box.proxy.close()
+        world.proxy.close()
 
 
 async def test_a_rollout_reaches_the_server_through_the_relay_and_the_proxy(
     tmp_path: Any, monkeypatch: Any
 ) -> None:
-    box = Box(tmp_path, monkeypatch)
-    trace = await _rollout(monkeypatch, box)
+    world = World(tmp_path, monkeypatch)
+    trace = await _rollout(monkeypatch, world)
     assert not trace.errors and trace.num_turns == 1
     (endpoint,) = _ProbeHarness.endpoints
-    assert endpoint.startswith("http://127.0.0.1:")  # the relay in the box
-    assert endpoint != f"{box.url}/v1"
-    tunnel = f"CONNECT {box.url.removeprefix('http://')} HTTP/1."  # 1.0 before 3.12
-    assert any(line.startswith(tunnel) for line in box.proxy.requests)
+    assert endpoint.startswith("http://127.0.0.1:")  # the relay in the container
+    assert endpoint != f"{world.url}/v1"
+    tunnel = f"CONNECT {world.url.removeprefix('http://')} HTTP/1."  # 1.0 before 3.12
+    assert any(line.startswith(tunnel) for line in world.proxy.requests)
     # The relay started detached, from the patched program.
-    started = [argv for argv, _ in box.client.ref.runs if argv[2:3] == [rt._DETACH]]
+    started = [argv for argv, _ in world.client.ref.runs if argv[2:3] == [rt._DETACH]]
     (relay_argv,) = started
     (script,) = [arg for arg in relay_argv if arg.endswith(".py")]
     assert _relay.MARKER in Path(script).read_text()
-    assert box.client.released == [box.client.ref]
+    assert world.client.released == [world.client.ref]
 
 
 async def test_a_failed_harness_is_recorded_as_such(
@@ -505,9 +506,9 @@ async def test_a_failed_harness_is_recorded_as_such(
 ) -> None:
     from verifiers.v1.runtimes import ProgramResult
 
-    box = Box(tmp_path, monkeypatch)
+    world = World(tmp_path, monkeypatch)
     monkeypatch.setattr(_ProbeHarness, "launch_result", ProgramResult(1, "", "boom"))
-    trace = await _rollout(monkeypatch, box)
+    trace = await _rollout(monkeypatch, world)
     assert [error.type for error in trace.errors] == ["HarnessError"]
 
 
@@ -518,10 +519,10 @@ async def test_a_harness_that_killed_its_relay_is_recorded_as_a_harness_failure(
     trace keeps the HarnessError (stock Verifiers: "the relay exited")."""
     from verifiers.v1.runtimes import ProgramResult
 
-    box = Box(tmp_path, monkeypatch)
+    world = World(tmp_path, monkeypatch)
 
     def kill_relay() -> None:
-        for pid in box.relay_pids():
+        for pid in world.relay_pids():
             os.kill(pid, signal.SIGKILL)
             for _ in range(100):  # until it is gone (reaped by its session)
                 try:
@@ -532,7 +533,7 @@ async def test_a_harness_that_killed_its_relay_is_recorded_as_a_harness_failure(
 
     monkeypatch.setattr(_ProbeHarness, "kill_relay", staticmethod(kill_relay))
     monkeypatch.setattr(_ProbeHarness, "launch_result", ProgramResult(1, "", "boom"))
-    trace = await _rollout(monkeypatch, box)
+    trace = await _rollout(monkeypatch, world)
     assert [error.type for error in trace.errors] == ["HarnessError"]
 
 
@@ -542,7 +543,7 @@ def _relay_program(
     """Start the relay program *source* locally; return it, its port, its log."""
     script, config = tmp_path / "relay.py", tmp_path / "config.json"
     script.write_text(source)
-    config.write_text(vf_relay.route_config(upstream, {"box": "real"}).decode())
+    config.write_text(vf_relay.route_config(upstream, {"container": "real"}).decode())
     ready, log = tmp_path / "port", tmp_path / "relay.log"
     process = subprocess.Popen(
         [sys.executable, str(script), "--config", str(config), "--port", "0"]
@@ -565,7 +566,10 @@ def _call(port: int, timeout: float) -> int | str:
     request = urllib.request.Request(
         f"http://127.0.0.1:{port}/v1/chat/completions",
         data=b"{}",
-        headers={"Authorization": "Bearer box", "Content-Type": "application/json"},
+        headers={
+            "Authorization": "Bearer container",
+            "Content-Type": "application/json",
+        },
     )
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
@@ -631,7 +635,7 @@ def test_the_patched_relay_tunnels_through_the_proxy_and_the_stock_one_does_not(
             assert status == 200
             (line,) = proxy.requests  # HTTP/1.0 before Python 3.12
             assert line.startswith(f"CONNECT {trap[0]}:{trap[1]} HTTP/1.")
-            # The relay swapped the box's token, and Host names the upstream.
+            # The relay swapped the container's token, and Host names the upstream.
             assert upstream.seen == [("Bearer real", f"{trap[0]}:{trap[1]}")]
     upstream.server.shutdown()
 
