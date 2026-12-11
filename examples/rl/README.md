@@ -85,8 +85,8 @@ exec /shared/venv/bin/python -m agentbox.applications.container_pool serve \
 - Run one pool per RL run. It stops, removing the service file, on `scancel` or
   after `--idle-timeout` seconds without requests: keep that above the RL job's
   longest phase without container calls.
-- `"limits": true` caps each box at its task's CPUs and memory (see the
-  [TitanRL example](titan_rl/README.md#per-box-caps)). The workers must be able
+- `"limits": true` caps each container at its task's CPUs and memory (see the
+  [TitanRL example](titan_rl/README.md#per-container-caps)). The workers must be able
   to enforce cgroup limits; if your site delegates cgroups to a job step only
   when a setting is passed to `srun`, add `--extra-srun-env NAME=VALUE`. Drop
   `"limits": true` on hosts that can't enforce them.

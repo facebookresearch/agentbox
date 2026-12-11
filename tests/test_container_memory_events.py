@@ -53,8 +53,8 @@ def test_process_cgroup(monkeypatch: Any, tmp_path: Path) -> None:
 def test_no_events_without_limits() -> None:
     from agentbox import ApptainerOptions
 
-    box = ctr.Container(object(), "docker://x", options=ApptainerOptions())  # type: ignore[arg-type]
-    assert box.memory_events() == {}  # no limits: no cgroup of its own
+    container = ctr.Container(object(), "docker://x", options=ApptainerOptions())  # type: ignore[arg-type]
+    assert container.memory_events() == {}  # no limits: no cgroup of its own
     capped = ctr.Container(
         object(), "docker://x", options=ApptainerOptions(memory="1G")
     )  # type: ignore[arg-type]

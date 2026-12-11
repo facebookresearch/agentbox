@@ -103,33 +103,33 @@ containers; their docstrings say how to size the pool for them.
 | Writable layer | per-container overlay directory on node-local disk, removed at release |
 | Network | private network namespace; the container's `127.0.0.1:3128` reaches a per-host proxy, nothing else leaves the container |
 | GPUs | none |
-| CPU, memory | capped per box at the task's CPUs and memory (with headroom), swap off; see [Per-box caps](#per-box-caps) |
+| CPU, memory | capped per container at the task's CPUs and memory (with headroom), swap off; see [Per-container caps](#per-container-caps) |
 
-## Per-box caps
+## Per-container caps
 
-Each box is capped at its task's declared CPUs and at 1.5x its declared memory plus 4 GB
+Each container is capped at its task's declared CPUs and at 1.5x its declared memory plus 4 GB
 (7 / 10 / 16 GB for 2 / 4 / 8 GB tasks), swap off: `StockContainerHooks(limits=True,
 memory_factor=1.5, memory_headroom_gb=4)`. The headroom is for what runs next to the task:
-the agent's harness and its installs. A box that exceeds its cap is OOM-killed alone instead
-of starving its neighbours.
+the agent's harness and its installs. A container that exceeds its cap is OOM-killed alone
+instead of starving its neighbours.
 
-The hosts running boxes must be able to enforce the caps: Apptainer's native limits (a
+The hosts running containers must be able to enforce the caps: Apptainer's native limits (a
 systemd user manager), or a cgroup v2 subtree delegated to the AgentBox worker. Some Slurm
 sites delegate cgroups to a job step only when `srun` gets a site-specific setting:
 
 - standalone: `"limits": true` in the service's `--provision-hooks-kwargs`, plus
   `--extra-srun-env NAME=VALUE` for such a setting;
-- colocated: on by default (`AGENTBOX_BOX_LIMITS=0` turns it off); pass such a setting to the
+- colocated: on by default (`AGENTBOX_CONTAINER_LIMITS=0` turns it off); pass such a setting to the
   job's steps with `AGENTBOX_LAUNCHER_ENV=NAME=VALUE`.
 
-Without either, starting a box fails with the reason (Apptainer's limits or the delegation
+Without either, starting a container fails with the reason (Apptainer's limits or the delegation
 missing); turn the caps off on such hosts.
 
 ## Known limits
 
 - Egress filtering is minimal: the proxy refuses only loopback and cloud metadata
   destinations (see the [private network README](../../../src/agentbox/applications/private_network/README.md)).
-- Per-box caps cover CPU and memory, not the number of processes: a box that forks without
-  bound can still exhaust its host's process limit and take the host's other boxes (and its
-  AgentBox worker) down.
+- Per-container caps cover CPU and memory, not the number of processes: a container that
+  forks without bound can still exhaust its host's process limit and take the host's other
+  containers (and its AgentBox worker) down.
 - Every container command goes through the one service process.

@@ -93,8 +93,8 @@ class ColocatedActorSystem(MonarchActorSystem):
         flight. Off by default: containers there share the trainer's CPUs and
         memory, so a runaway container can slow or kill the trainer."""
 
-        box_limits: bool = True
-        """Cap each box at its task's CPUs and memory (``StockContainerHooks``'
+        container_limits: bool = True
+        """Cap each container at its task's CPUs and memory (``StockContainerHooks``'
         ``limits``). The generator hosts must be able to enforce them: Apptainer's
         native limits, or a cgroup v2 subtree delegated to the job's steps (some
         Slurm sites need a setting for that; see ``AGENTBOX_LAUNCHER_ENV``)."""
@@ -174,7 +174,7 @@ class ColocatedActorSystem(MonarchActorSystem):
             sif_dir=c.sif_dir or None,
             require_sif=c.require_sif,
             private_network=c.private_network,
-            limits=c.box_limits,
+            limits=c.container_limits,
             memory_factor=c.memory_factor,
             memory_headroom_gb=c.memory_headroom_gb,
         )

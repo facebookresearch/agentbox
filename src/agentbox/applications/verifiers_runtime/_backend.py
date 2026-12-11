@@ -138,7 +138,7 @@ class AgentBoxBackend(RuntimeBackend):
         self._client: ContainerPoolClient | None = None
         self._ref: ContainerRef | None = None
         self._workdir = config.workdir
-        self._oom_kills = 0  # the box's OOM kills already reported
+        self._oom_kills = 0  # the container's OOM kills already reported
 
     @property
     def ref(self) -> ContainerRef | None:
@@ -195,20 +195,20 @@ class AgentBoxBackend(RuntimeBackend):
         )
 
     async def _oom_note(self) -> str:
-        """A note for stderr if the box's OOM killer killed processes since the
-        last note: a SIGKILL alone doesn't tell a memory cap from a ``kill -9``.
+        """A note for stderr if the container's OOM killer killed processes since
+        the last note: a SIGKILL alone doesn't tell a memory cap from a ``kill -9``.
         Verifiers puts the tail of a failed harness's stderr in its error."""
         try:
             events = await self._require_ref().amemory_events()
-        except Exception:  # best effort: the box may be gone
-            logger.debug("reading the box's memory events failed", exc_info=True)
+        except Exception:  # best effort: the container may be gone
+            logger.debug("reading the container's memory events failed", exc_info=True)
             return ""
         kills = events.get("oom_kill", 0)
         new, self._oom_kills = kills - self._oom_kills, max(kills, self._oom_kills)
         if new <= 0:
             return ""
         return (
-            f"\nagentbox: the OOM killer killed {new} process(es) in this box "
+            f"\nagentbox: the OOM killer killed {new} process(es) in this container "
             "(its memory cap) while this command ran"
         )
 

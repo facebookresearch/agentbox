@@ -761,7 +761,7 @@ def test_what_the_patch_relies_on_in_verifiers() -> None:
     assert inspect.iscoroutinefunction(vf_relay.Relay.failure)
 
 
-async def test_sigkills_say_whether_the_box_ran_out_of_memory(
+async def test_sigkills_say_whether_the_container_ran_out_of_memory(
     client: FakeClient,
 ) -> None:
     backend = make_backend()
