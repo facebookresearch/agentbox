@@ -26,17 +26,20 @@ from rl.titan_rl import recipes  # noqa: E402
 
 RECIPES = [
     "rl_grpo_qwen35_9b_terminal_bench_agentbox_standalone_slurm",
+    "rl_grpo_qwen35_9b_terminal_bench_agentbox_colocated_slurm",
 ]
 
 
 @pytest.fixture(autouse=True)
 def _env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENTBOX_SIF_DIR", "/sif")
     monkeypatch.setenv("AGENTBOX_CONTAINER_POOL_FILE", "/tmp/run.service.json")
 
 
 @pytest.mark.parametrize("name", RECIPES)
 def test_recipe_uses_agentbox(name: str) -> None:
     from agentbox.applications.verifiers_runtime import AgentBoxRuntimeConfig
+    from rl.titan_rl.actor_system import ColocatedActorSystem
     from rl.titan_rl.worker import AgentBoxVerifiersRolloutWorker
     from torchtitan.rl.actors.monarch.system import MonarchActorSystem
 
@@ -45,11 +48,21 @@ def test_recipe_uses_agentbox(name: str) -> None:
     assert isinstance(worker, AgentBoxVerifiersRolloutWorker.Config)
     assert isinstance(worker.environment.agent.runtime, AgentBoxRuntimeConfig)
     assert worker.environment.agent.timeout.setup == recipes.SETUP_TIMEOUT
-    assert worker.service_file == "/tmp/run.service.json"
-    assert type(config.actor_system) is MonarchActorSystem.Config
-    assert (
-        config.launcher.env["AGENTBOX_CONTAINER_POOL_FILE"] == "/tmp/run.service.json"
-    )
+    if "standalone" in name:
+        assert worker.service_file == "/tmp/run.service.json"
+        assert type(config.actor_system) is MonarchActorSystem.Config
+    else:
+        assert worker.service_file is None
+        assert type(config.actor_system) is ColocatedActorSystem.Config
+        assert config.actor_system.sif_dir == "/sif"
+        assert config.actor_system.max_containers_per_host == 96
+        assert config.actor_system.trainer_hosts
+        loop = config.async_loop
+        in_flight = loop.num_prompts_per_train_step * loop.num_samples_per_prompt
+        assert in_flight * (loop.target_offpolicy_steps + 1) == 256
+    env = config.launcher.env
+    assert env["AGENTBOX_SIF_DIR"] == "/sif"
+    assert env["AGENTBOX_CONTAINER_POOL_FILE"] == "/tmp/run.service.json"
     assert config.launcher.bind_to is None and config.async_loop.validation.freq == 10
 
 

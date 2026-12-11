@@ -22,21 +22,26 @@ Each recipe starts from TitanRL's own TerminalBench recipe
    container per rollout from an AgentBox container pool;
 2. the rollout worker: :class:`rl.titan_rl.worker.AgentBoxVerifiersRolloutWorker`,
    which connects to the service and serves the model endpoint on a routable
-   port.
-
-The service runs as its own job (see ``examples/rl/README.md``); the
-actor system stays TitanRL's.
+   port;
+3. in colocated mode only, the actor system:
+   :class:`rl.titan_rl.actor_system.ColocatedActorSystem` starts the service on
+   the generator hosts. In standalone mode the service runs as its own job
+   (see ``examples/rl/README.md``) and the actor system stays TitanRL's.
 
 Usage (from the agentbox repo root, so ``rl.titan_rl`` imports)::
 
     PYTHONPATH=. python -m torchtitan.rl.actors.monarch.launcher.submit \\
         --module rl.titan_rl.recipes \\
-        --config rl_grpo_qwen35_9b_terminal_bench_agentbox_standalone_slurm
+        --config rl_grpo_qwen35_9b_terminal_bench_agentbox_colocated_slurm
 
 Environment variables (recipes are zero-argument functions):
 
 * ``AGENTBOX_CONTAINER_POOL_FILE``: service file of the standalone service (its URL
-  and token); rollout workers wait for the service to come up.
+  and token; standalone recipes); rollout workers wait for the service to
+  come up.
+* ``AGENTBOX_SIF_DIR``: root of the task SIFs (see ``examples/rl/README.md``)
+  (colocated recipes; the standalone service gets it through
+  ``--provision-hooks-kwargs``).
 * ``AGENTBOX_TRAIN_DATASET`` / ``AGENTBOX_VALIDATION_DATASET``: Harbor dataset
   ids, defaulting to ``local/tmax@v1`` and ``local/terminal-bench-2-0``.
 * ``AGENTBOX_BIND_TO``: address the Monarch workers listen on (TitanRL's
@@ -57,7 +62,7 @@ if TYPE_CHECKING:
     from torchtitan.rl.actors.monarch.launcher.base import MonarchControllerWithLauncher
     from torchtitan.rl.controller.controller import Controller
 
-Mode = Literal["standalone"]
+Mode = Literal["standalone", "colocated"]
 
 DEFAULT_TRAIN_DATASET = "local/tmax@v1"
 DEFAULT_VALIDATION_DATASET = "local/terminal-bench-2-0"
@@ -68,10 +73,17 @@ DEFAULT_VALIDATION_DATASET = "local/terminal-bench-2-0"
 SETUP_TIMEOUT = 1800.0
 
 
-def _with_agentbox(config: Controller.Config, *, mode: Mode) -> Controller.Config:
-    """Return *config* with AgentBox as runtime and rollout worker."""
+def _with_agentbox(
+    config: Controller.Config,
+    *,
+    mode: Mode,
+    max_containers_per_host: int = 64,
+    trainer_hosts: bool = False,
+) -> Controller.Config:
+    """Return *config* with AgentBox as runtime and rollout worker (and actor system)."""
     from agentbox.applications.verifiers_runtime import AgentBoxRuntimeConfig
     from rl.titan_rl.worker import AgentBoxVerifiersRolloutWorker
+    from torchtitan.rl.actors.monarch.system import MonarchActorSystem
 
     worker = config.rollouter.worker
     environment = worker.environment
@@ -96,6 +108,21 @@ def _with_agentbox(config: Controller.Config, *, mode: Mode) -> Controller.Confi
     config.rollouter.worker = AgentBoxVerifiersRolloutWorker.Config(
         **base_fields, environment=environment, service_file=service_file
     )
+    if mode == "colocated":
+        from rl.titan_rl.actor_system import ColocatedActorSystem
+
+        base = config.actor_system
+        base_fields = (
+            {f.name: getattr(base, f.name) for f in dataclasses.fields(base) if f.init}
+            if isinstance(base, MonarchActorSystem.Config)
+            else {}
+        )
+        config.actor_system = ColocatedActorSystem.Config(
+            **base_fields,
+            sif_dir=os.environ.get("AGENTBOX_SIF_DIR", ""),
+            max_containers_per_host=max_containers_per_host,
+            trainer_hosts=trainer_hosts,
+        )
     return config
 
 
@@ -120,6 +147,7 @@ def _slurm(
 
     env: dict[str, str] = {}
     for name in (
+        "AGENTBOX_SIF_DIR",
         "AGENTBOX_CONTAINER_POOL_FILE",
         "AGENTBOX_TRAIN_DATASET",
         "AGENTBOX_VALIDATION_DATASET",
@@ -140,8 +168,14 @@ def _slurm(
 def _qwen35_9b(mode: Mode) -> Controller.Config:
     """TitanRL's 9B TerminalBench recipe with AgentBox containers.
 
-    Up to ~1536 live containers (12 prompts x 32 samples x 4 in flight): size the
-    standalone service's workers for that.
+    Standalone: up to ~1536 live containers (12 prompts x 32 samples x 4 in
+    flight); give the service that many slots (e.g. ``--num-workers 24
+    --max-containers-per-host 64``).
+    Colocated: the job's 4 hosts (2 generator, 2 trainer; ``trainer_hosts``)
+    can't hold that many, so up to 256 rollouts are in flight (4 prompts x 16
+    samples x 4: up to 3 steps off-policy) plus an 89-task validation, on up to 96
+    containers per host. Acquires that wait for a slot count against Verifiers'
+    setup timeout.
     """
     from torchtitan_recipes.rl.verifiers_terminal_bench import (
         _terminal_bench_rollouter_config,
@@ -164,6 +198,16 @@ def _qwen35_9b(mode: Mode) -> Controller.Config:
     config.async_loop = dataclasses.replace(
         loop, validation=dataclasses.replace(loop.validation, freq=10)
     )
+    if mode == "colocated":
+        config.async_loop = dataclasses.replace(
+            config.async_loop,
+            num_prompts_per_train_step=4,
+            num_samples_per_prompt=16,
+            target_offpolicy_steps=3,
+        )
+        return _with_agentbox(
+            config, mode=mode, max_containers_per_host=96, trainer_hosts=True
+        )
     return _with_agentbox(config, mode=mode)
 
 
@@ -172,3 +216,10 @@ def rl_grpo_qwen35_9b_terminal_bench_agentbox_standalone_slurm() -> (
 ):
     """9B recipe on Slurm (16 GPUs) with a standalone AgentBox service."""
     return _slurm(_qwen35_9b("standalone"), mode="standalone")
+
+
+def rl_grpo_qwen35_9b_terminal_bench_agentbox_colocated_slurm() -> (
+    MonarchControllerWithLauncher.Config
+):
+    """9B recipe on Slurm (16 GPUs) with AgentBox colocated on generator hosts."""
+    return _slurm(_qwen35_9b("colocated"), mode="colocated")
