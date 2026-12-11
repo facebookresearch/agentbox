@@ -183,6 +183,8 @@ async def test_spawn_starts_the_service_and_hands_out_its_url(
     assert [m.procs for m in fakes["machines"]] == [0, 1]
     assert fakes["machines"][0].capacity == 2 * 64 + 8
     assert fakes["provisioner"].sif_dir == "/sif"
+    assert fakes["provisioner"].limits  # per-container caps on by default
+    assert fakes["provisioner"].memory_headroom_gb == 4.0
     assert fakes["config"].max_containers_per_host == 64
     assert fakes["worker_mesh"].spawned["worker_config"] == {
         "service_url": "http://10.0.0.1:4321",

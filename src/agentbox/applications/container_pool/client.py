@@ -263,6 +263,19 @@ class ContainerRef:
         )
         return bytes(data)
 
+    async def amemory_events(self) -> dict[str, int]:
+        """The kernel's memory event counters of the container's cgroup.
+
+        Its cgroup v2 ``memory.events``, e.g. ``{"oom": 1, "oom_kill": 1,
+        ...}``: ``oom_kill`` counts processes the OOM killer killed, e.g. at
+        the container's memory cap. Empty if the pool gives it no CPU or memory
+        limits (then it has no cgroup of its own).
+        """
+        events = await self._require_client()._request(
+            "GET", f"{self._url}/memory_events"
+        )
+        return {str(key): int(value) for key, value in events.items()}
+
 
 class ContainerPoolClient:
     """Lease containers from a container pool; see ``README.md`` in this package.

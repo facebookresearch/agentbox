@@ -73,7 +73,7 @@ exec /shared/venv/bin/python -m agentbox.applications.container_pool serve \
     --manager slurm --num-workers 8 --partition <worker partition> \
     --account <account> --whole-node --python-exe /shared/venv/bin/python \
     --provision-hooks agentbox.applications.container_pool:StockContainerHooks \
-    --provision-hooks-kwargs '{"sif_dir": "/shared/sif"}' \
+    --provision-hooks-kwargs '{"sif_dir": "/shared/sif", "limits": true}' \
     --max-containers-per-host 64 --service-file /shared/run1.service.json \
     --idle-timeout 3600
 ```
@@ -85,6 +85,11 @@ exec /shared/venv/bin/python -m agentbox.applications.container_pool serve \
 - Run one pool per RL run. It stops, removing the service file, on `scancel` or
   after `--idle-timeout` seconds without requests: keep that above the RL job's
   longest phase without container calls.
+- `"limits": true` caps each container at its task's CPUs and memory (see the
+  [TitanRL example](titan_rl/README.md#per-container-caps)). The workers must be able
+  to enforce cgroup limits; if your site delegates cgroups to a job step only
+  when a setting is passed to `srun`, add `--extra-srun-env NAME=VALUE`. Drop
+  `"limits": true` on hosts that can't enforce them.
 
 ## Container service
 

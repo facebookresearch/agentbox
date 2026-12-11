@@ -93,6 +93,14 @@ class ColocatedActorSystem(MonarchActorSystem):
         flight. Off by default: containers there share the trainer's CPUs and
         memory, so a runaway container can slow or kill the trainer."""
 
+        container_limits: bool = True
+        """Cap each container at its task's CPUs and memory (``StockContainerHooks``'
+        ``limits``). The generator hosts must be able to enforce them: Apptainer's
+        native limits, or a cgroup v2 subtree delegated to the job's steps (some
+        Slurm sites need a setting for that; see ``AGENTBOX_LAUNCHER_ENV``)."""
+
+        memory_factor: float = 1.5
+        memory_headroom_gb: float = 4.0
         max_containers_per_host: int = 64
         task_pool_capacity: int | None = None
         install_fault_hook: bool = True
@@ -166,6 +174,9 @@ class ColocatedActorSystem(MonarchActorSystem):
             sif_dir=c.sif_dir or None,
             require_sif=c.require_sif,
             private_network=c.private_network,
+            limits=c.container_limits,
+            memory_factor=c.memory_factor,
+            memory_headroom_gb=c.memory_headroom_gb,
         )
         # The service (and its fault hook) first, so a failing AgentBox proc
         # can't end the job while the hosts come up.
