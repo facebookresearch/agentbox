@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from agentbox.actors.mesh_schema import (
     AGENTBOX_PREFIX,
@@ -23,6 +25,7 @@ from agentbox.actors.mesh_schema import (
     FAULT_POLICY,
     fault_scope,
     FaultAction,
+    is_agentbox_failure,
     is_internal_droppable,
     make_name,
     make_scoped_name,
@@ -222,3 +225,16 @@ def test_registry_live_records_are_never_evicted():
         reg.mark_released(name)
     assert live_name in reg._meshes  # a long-held live worker survives the churn
     assert reg.get(live_name).live is True
+
+
+@pytest.mark.parametrize(
+    "mesh_name, expected",
+    [
+        ("agentbox_container_1ec2fa22-nR1X6WePpcZ", True),
+        ("log_level-yzL3wAGCNUc", True),
+        ("trainer-abc", False),
+        (None, False),
+    ],
+)
+def test_is_agentbox_failure(mesh_name, expected):
+    assert is_agentbox_failure(SimpleNamespace(mesh_name=mesh_name)) is expected
