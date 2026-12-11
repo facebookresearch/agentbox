@@ -45,7 +45,8 @@ def test_invalid_memory_limit(memory):
 )
 def test_native_limits_are_only_passed_at_instance_startup(limits, flags):
     options = ApptainerOptions(**limits)
-    assert options.to_start_args() == ["--no-home", "--containall", *flags]
+    binds = ["--bind", "/sys/fs/cgroup:/sys/fs/cgroup:ro"] if flags else []
+    assert options.to_start_args() == [*binds, "--no-home", "--containall", *flags]
     assert options.to_exec_args() == ["--no-home", "--containall"]
 
 
@@ -73,11 +74,15 @@ async def test_container_sends_limits_to_worker_without_choosing_a_strategy(
         "--containall",
     ]
     assert actor.start_instance.choose.call_args.args[-1] == (0.5, "128M", None)
+    assert actor.start_instance.choose.call_args.args[4][0] == (
+        "/sys/fs/cgroup:/sys/fs/cgroup:ro"
+    )
     prefix = container._exec_prefix()
     assert prefix[:2] == ["apptainer", "exec"]
     assert prefix[-1] == f"instance://{container.instance_name}"
     assert "--cpus" not in prefix
     assert "--memory" not in prefix
+    assert prefix[prefix.index("--bind") + 1] == "/sys/fs/cgroup:/sys/fs/cgroup:ro"
     if asynchronous:
         await container.astop()
     else:

@@ -59,6 +59,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_CGROUP_READ_ONLY_BIND = "/sys/fs/cgroup:/sys/fs/cgroup:ro"
+
 # Moves a staged upload ($1) to its destination ($2), creating parent dirs.
 _PLACE = 'mkdir -p "$(dirname "$2")" && mv -f "$1" "$2"'
 
@@ -352,9 +354,10 @@ class ApptainerOptions:
         AgentBox's managed launch instead selects how to apply limits on the
         worker before adding any cgroup-related flags.
         """
-        return self._base_start_args() + native_limit_args(
-            self.cpus, self.memory, self.memory_swap
-        )
+        args = self._base_start_args()
+        if self._cgroup_limits() is not None:
+            args[:0] = ["--bind", _CGROUP_READ_ONLY_BIND]
+        return args + native_limit_args(self.cpus, self.memory, self.memory_swap)
 
     def _base_start_args(self) -> list[str]:
         """Render startup flags that don't depend on the worker's cgroup strategy."""
@@ -887,6 +890,12 @@ class Container(ExecutionTarget):
                 "POSIX-identifier keys whose values are single-line)."
             )
         self._bind_mounts: list[str] = [_normalize_bind(m) for m in bind_mounts or []]
+        if limits is not None:
+            # Apptainer keeps the first bind for a destination.
+            self._bind_mounts = [
+                _CGROUP_READ_ONLY_BIND,
+                *(bind for bind in self._bind_mounts if bind != _CGROUP_READ_ONLY_BIND),
+            ]
         # User binds plus the staging and cwd binds added by start().
         self._bind_mounts_effective: list[str] = list(self._bind_mounts)
         self._cwd = cwd
