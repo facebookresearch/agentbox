@@ -13,7 +13,7 @@
 # limitations under the License.
 
 
-"""Ready-made provision hooks for agent sandboxes: :class:`StockSandboxHooks`."""
+"""Ready-made provision hooks for agent containers: :class:`StockContainerHooks`."""
 
 from __future__ import annotations
 
@@ -34,12 +34,12 @@ from agentbox.applications.private_network import PrivateNetwork
 logger = logging.getLogger(__name__)
 
 
-class StockSandboxHooks(ProvisionHooks):
-    """A ready-made :class:`ProvisionHooks` for agent sandboxes.
+class StockContainerHooks(ProvisionHooks):
+    """A ready-made :class:`ProvisionHooks` for agent containers.
 
     Pass it to a pool (``--provision-hooks
-    agentbox.applications.container_pool:StockSandboxHooks``, or
-    ``provision_hooks=StockSandboxHooks(...)``) and each container gets:
+    agentbox.applications.container_pool:StockContainerHooks``, or
+    ``provision_hooks=StockContainerHooks(...)``) and each container gets:
 
     * the prebuilt SIF of its image (a Docker reference) for the host's
       architecture, at :meth:`sif_path`, and the working directory recorded
