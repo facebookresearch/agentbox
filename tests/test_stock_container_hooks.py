@@ -1,0 +1,162 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+"""Tests for the container pool's StockContainerHooks (stand-in Machine and network)."""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import json
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from agentbox import ApptainerOptions
+from agentbox.applications.container_pool import _stock_hooks, ContainerSpec
+from agentbox.applications.container_pool._stock_hooks import StockContainerHooks
+
+IMAGE = "alexgshaw/fix-git:20251031"
+
+
+@dataclasses.dataclass
+class Result:
+    returncode: int = 0
+    stdout: str = ""
+    stderr: str = ""
+
+
+class FakeMachine:
+    def __init__(self, arch: str = "aarch64") -> None:
+        self.arch = arch
+        self.commands: list[list[str]] = []
+
+    async def arun(self, cmd: list[str], **kwargs: Any) -> Result:
+        self.commands.append(cmd)
+        if cmd == ["uname", "-m"]:
+            return Result(stdout=f"{self.arch}\n")
+        return Result()
+
+
+class FakeNetwork:
+    instances: list[FakeNetwork] = []
+
+    def __init__(self, machine: Any) -> None:
+        self.machine = machine
+        self.started = self.closed = False
+        self.attached: list[Any] = []
+        self.detached: list[Any] = []
+        FakeNetwork.instances.append(self)
+
+    async def __aenter__(self) -> FakeNetwork:
+        self.started = True
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        self.closed = True
+
+    def container_options(self, options: ApptainerOptions) -> ApptainerOptions:
+        return dataclasses.replace(options, network="none")
+
+    def container_env(self, env: dict[str, str]) -> dict[str, str]:
+        return {**env, "HTTPS_PROXY": "http://127.0.0.1:3128"}
+
+    async def aattach(self, container: Any) -> None:
+        self.attached.append(container)
+
+    async def adetach(self, container: Any) -> None:
+        self.detached.append(container)
+
+
+@pytest.fixture(autouse=True)
+def fake_network() -> Any:
+    FakeNetwork.instances.clear()
+    with patch.object(_stock_hooks, "PrivateNetwork", FakeNetwork):
+        yield
+
+
+@pytest.fixture
+def sifs(tmp_path: Path) -> Path:
+    sif = StockContainerHooks.sif_path(tmp_path, "aarch64", IMAGE)
+    sif.parent.mkdir(parents=True)
+    sif.write_text("sif")
+    sif.with_suffix(".json").write_text(json.dumps({"workdir": "/app"}))
+    return tmp_path
+
+
+def test_sif_path() -> None:
+    sif = StockContainerHooks.sif_path("/s", "x86_64", "docker://" + IMAGE)
+    assert sif == Path("/s/x86_64/alexgshaw_fix-git_20251031.sif")
+    assert StockContainerHooks.sif_path("/s", "x86_64", "a/b:c") == Path(
+        "/s/x86_64/a_b_c.sif"
+    )
+
+
+async def test_container_setup_lifecycle(sifs: Path) -> None:
+    hooks = StockContainerHooks(sif_dir=str(sifs))
+    machine = FakeMachine()
+    await hooks.setup_host(machine)  # type: ignore[arg-type]
+    network = FakeNetwork.instances[0]
+    assert network.started
+
+    result = await hooks.prepare(
+        machine,  # type: ignore[arg-type]
+        ContainerSpec(image=IMAGE, cpus=2.0, memory_gb=4.0),
+    )
+    assert result.image == str(StockContainerHooks.sif_path(sifs, "aarch64", IMAGE))
+    assert result.workdir == "/app" and result.info["image_path"] == result.image
+    options = result.options
+    assert options is not None and options.fakeroot and options.network == "none"
+    overlay = result.state["overlay"]
+    assert options.overlay == [overlay]
+    assert ["mkdir", "-p", overlay] in machine.commands
+    assert result.env == {"HTTPS_PROXY": "http://127.0.0.1:3128"}
+
+    container = object()
+    await hooks.started(machine, container, result)  # type: ignore[arg-type]
+    assert network.attached == [container]
+    await hooks.cleanup(machine, result)  # type: ignore[arg-type]
+    assert network.detached == [container]
+    assert any("rm -rf" in cmd[-1] and overlay in cmd[-1] for cmd in machine.commands)
+    await hooks.teardown_host(machine)  # type: ignore[arg-type]
+    assert network.closed
+
+
+async def test_task_workdir_wins_and_missing_sif(sifs: Path) -> None:
+    hooks = StockContainerHooks(sif_dir=str(sifs), private_network=False)
+    machine = FakeMachine()
+    await hooks.setup_host(machine)  # type: ignore[arg-type]
+    result = await hooks.prepare(
+        machine,  # type: ignore[arg-type]
+        ContainerSpec(image=IMAGE, workdir="/task"),
+    )
+    assert result.workdir == "/task" and result.options.network is None  # type: ignore[union-attr]
+    with pytest.raises(FileNotFoundError, match="no prebuilt SIF"):
+        await hooks.prepare(machine, ContainerSpec(image="other:1"))  # type: ignore[arg-type]
+    lenient = StockContainerHooks(
+        sif_dir=str(sifs), require_sif=False, private_network=False
+    )
+    await lenient.setup_host(machine)  # type: ignore[arg-type]
+    pulled = await lenient.prepare(machine, ContainerSpec(image="other:1"))  # type: ignore[arg-type]
+    assert pulled.image == "docker://other:1" and pulled.workdir == "/"
+
+
+def test_hooks_copy_per_host() -> None:
+    hooks = StockContainerHooks(sif_dir="/s")
+    clone = copy.deepcopy(hooks)
+    assert clone.sif_dir == "/s" and clone is not hooks
+    with pytest.raises(ValueError):
+        StockContainerHooks()
