@@ -77,11 +77,11 @@ async def echo_port(serve) -> int:
 
 
 async def _attached(proxy: svc.ForwardProxy) -> svc.PrivateNetworkService:
-    """A service on a free port with this process attached as ``box``."""
+    """A service on a free port with this process attached as ``container``."""
     for _ in range(5):
         service = svc.PrivateNetworkService(port=_free_port(), proxy=proxy)
         try:
-            await service.attach("box", pid=os.getpid())
+            await service.attach("container", pid=os.getpid())
             return service
         except RuntimeError as error:  # the port was taken meanwhile
             if "Address already in use" not in str(error):
@@ -91,12 +91,12 @@ async def _attached(proxy: svc.ForwardProxy) -> svc.PrivateNetworkService:
 
 @pytest.fixture
 async def service():
-    """A service with this process attached as ``box``, allowing loopback."""
+    """A service with this process attached as ``container``, allowing loopback."""
     service = await _attached(svc.ForwardProxy(_allow_all))
     yield service
-    for key in list(service.boxes):
+    for key in list(service.containers):
         service.detach(key)
-    await asyncio.sleep(0.05)  # let the box tasks close their sockets
+    await asyncio.sleep(0.05)  # let the container tasks close their sockets
 
 
 async def _status(port: int, request: bytes) -> bytes:
@@ -277,7 +277,7 @@ class TestService:
             writer.close()
 
         reader, writer = await _tunnel(service.port, await serve(silent))
-        assert await service.command("detach box") == "ok"
+        assert await service.command("detach container") == "ok"
         assert await _closed(reader)
         await asyncio.wait_for(upstream_closed.wait(), 5)
         with pytest.raises(OSError):
@@ -287,18 +287,18 @@ class TestService:
     async def test_a_process_exit_detaches_it(self) -> None:
         service = svc.PrivateNetworkService(port=_free_port())
         sleeper = await asyncio.create_subprocess_exec("sleep", "60")
-        await service.attach("box", pid=sleeper.pid)
+        await service.attach("container", pid=sleeper.pid)
         sleeper.kill()
         await sleeper.wait()
         for _ in range(100):
-            if not service.boxes:
+            if not service.containers:
                 break
             await asyncio.sleep(0.05)
-        assert service.boxes == {}
+        assert service.containers == {}
         with pytest.raises(OSError):
             await asyncio.open_connection("127.0.0.1", service.port)
 
-    async def test_a_failed_accept_does_not_stop_the_box(
+    async def test_a_failed_accept_keeps_serving_the_container(
         self, monkeypatch, echo_port
     ) -> None:
         loop = asyncio.get_running_loop()
@@ -316,7 +316,7 @@ class TestService:
             assert await _echoed(service.port, echo_port, b"ping") == b"ping"
             assert failures == [1]
         finally:
-            service.detach("box")
+            service.detach("container")
 
     async def test_command_errors_are_replies(
         self, service, tmp_path, monkeypatch
@@ -328,10 +328,10 @@ class TestService:
         apptainer.write_text(f"#!/bin/sh\necho '{listing}'\n")
         apptainer.chmod(0o755)
         monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
-        assert "already attached" in await service.command("attach box")
+        assert "already attached" in await service.command("attach container")
         assert "not running" in await service.command("attach missing")
         assert "shares the worker's network" in await service.command("attach shared")
-        assert list(service.boxes) == ["box"]
+        assert list(service.containers) == ["container"]
 
     async def test_a_taken_port_is_reported(self) -> None:
         with socket.socket() as taken:
@@ -339,8 +339,8 @@ class TestService:
             taken.listen()
             service = svc.PrivateNetworkService(port=taken.getsockname()[1])
             with pytest.raises(RuntimeError, match="listen on .* already in use"):
-                await service.attach("box", pid=os.getpid())
-        assert service.boxes == {}
+                await service.attach("container", pid=os.getpid())
+        assert service.containers == {}
 
     async def test_upstream_mode_pipes_to_another_proxy(self, serve, echo_port) -> None:
         upstream = await serve(svc.ForwardProxy(_allow_all).handle)
@@ -351,7 +351,7 @@ class TestService:
             request = b"CONNECT example.com:443 HTTP/1.1\r\n\r\n"
             assert await _status(service.port, request) == b"HTTP/1.1 502 Bad Gateway"
         finally:
-            service.detach("box")
+            service.detach("container")
 
 
 @pytest.mark.parametrize(
