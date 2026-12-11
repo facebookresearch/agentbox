@@ -390,6 +390,19 @@ def _busy_rmdir(monkeypatch, busy_until):
     return sleep
 
 
+def test_removal_deletes_descendant_cgroups_bottom_up(tmp_path):
+    group = tmp_path / "group"
+    (group / "child" / "grandchild").mkdir(parents=True)
+    (group / "other-child").mkdir()
+    sibling = tmp_path / "sibling"
+    sibling.mkdir()
+
+    cgroups.remove_delegated_cgroup(str(group))
+
+    assert not group.exists()
+    assert sibling.is_dir()
+
+
 def test_removal_backs_off_when_events_file_is_missing(tmp_path, monkeypatch):
     group = tmp_path / "group"
     group.mkdir()
@@ -463,7 +476,7 @@ def test_removal_retries_when_rmdir_is_busy_but_cgroup_is_empty(tmp_path, monkey
 @pytest.mark.parametrize(
     "empties_after_kill", [True, False], ids=["empties-after-kill", "still-busy"]
 )
-def test_removal_kills_processes_left_after_the_timeout(
+def test_removal_kills_lingering_processes_before_waiting(
     tmp_path, monkeypatch, empties_after_kill
 ):
     group = tmp_path / "group"
@@ -483,18 +496,12 @@ def test_removal_kills_processes_left_after_the_timeout(
 
     def wait(timeout_ms):
         nonlocal now
-        if poller.poll.call_count == 1:
-            assert timeout_ms == 1000
-            assert kill.read_text() == "0"
-            now += timeout_ms / 1000
+        assert timeout_ms == cgroups._KILL_GRACE_S * 1000
+        assert kill.read_text() == "1"
+        if empties_after_kill:
+            events.write_text("populated 0\n")
         else:
-            assert poller.poll.call_count == 2
-            assert timeout_ms == cgroups._KILL_GRACE_S * 1000
-            assert kill.read_text() == "1"
-            if empties_after_kill:
-                events.write_text("populated 0\n")
-            else:
-                now += timeout_ms / 1000
+            now += timeout_ms / 1000
 
     sleep = _busy_rmdir(monkeypatch, empty)
     sleep.side_effect = AssertionError("populated cgroups should wait for events")
@@ -515,7 +522,7 @@ def test_removal_kills_processes_left_after_the_timeout(
         assert group.is_dir()
 
     set_control.assert_called_once_with(group, "cgroup.kill", "1")
-    assert poller.poll.call_count == 2
+    assert poller.poll.call_count == 1
     sleep.assert_not_called()
 
 

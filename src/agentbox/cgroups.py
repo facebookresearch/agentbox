@@ -261,31 +261,51 @@ def _wait_for_cgroup_change(path: Path, deadline: float) -> None:
         time.sleep(min(0.05, remaining))
 
 
-def remove_delegated_cgroup(cgroup: str, timeout: float = _REMOVE_TIMEOUT_S) -> None:
-    """Remove a container-owned cgroup once it empties; never touch the parent.
+def _remove_cgroup_subtree(path: Path) -> None:
+    for child, _, _ in path.walk(top_down=False):
+        if child == path:
+            continue
+        try:
+            child.rmdir()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            if exc.errno != errno.EBUSY:
+                raise
+    path.rmdir()
 
-    Exiting processes keep a cgroup busy briefly after Apptainer reports the
-    instance stopped. Kill any left after the timeout: the cgroup and its
-    processes belong only to this container.
-    """
+
+def remove_delegated_cgroup(cgroup: str, timeout: float = _REMOVE_TIMEOUT_S) -> None:
+    """Remove a container's cgroup and descendants after Apptainer stops."""
     path = Path(cgroup)
     deadline = time.monotonic() + timeout
-    killed = False
+    tried_kill = False
     while True:
         try:
-            path.rmdir()
+            _remove_cgroup_subtree(path)
             return
         except FileNotFoundError:
             return  # An earlier attempt already removed it.
         except OSError as exc:
             if exc.errno != errno.EBUSY:
                 raise
+            if not tried_kill:
+                tried_kill = True
+                try:
+                    _set_control(path, "cgroup.kill", "1")
+                except OSError as kill_error:
+                    if kill_error.errno not in (
+                        errno.ENOENT,
+                        errno.ENODEV,
+                        errno.EACCES,
+                        errno.EPERM,
+                        errno.EOPNOTSUPP,
+                    ):
+                        raise
+                else:
+                    deadline = time.monotonic() + _KILL_GRACE_S
             if time.monotonic() >= deadline:
-                if killed or not (path / "cgroup.kill").is_file():
-                    raise
-                _set_control(path, "cgroup.kill", "1")
-                killed = True
-                deadline = time.monotonic() + _KILL_GRACE_S
+                raise
         _wait_for_cgroup_change(path, deadline)
 
 
