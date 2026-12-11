@@ -19,7 +19,7 @@
 The decisions it makes live here, so they can be tested without it:
 
 * :func:`interception_for_rank`: the Verifiers interception server each
-  rollout worker runs, reachable from boxes on other hosts.
+  rollout worker runs, reachable from containers on other hosts.
 """
 
 from __future__ import annotations
@@ -34,16 +34,16 @@ logger = logging.getLogger(__name__)
 def interception_for_rank(
     environment: Any, *, host: str, base_port: int, rank: int
 ) -> Any:
-    """Return *environment* with one interception server boxes can reach.
+    """Return *environment* with one interception server containers can reach.
 
-    Verifiers' default interception pool binds servers on loopback, which boxes
-    on other hosts (or in their own network namespace) can't reach. A single
-    server with a custom tunnel binds ``0.0.0.0:<port>`` and tells boxes to call
-    ``http://<host>:<port>``. Rollout workers on one host need different ports,
-    so the port is ``base_port + rank``.
+    Verifiers' default interception pool binds servers on loopback, which
+    containers on other hosts (or in their own network namespace) can't reach. A
+    single server with a custom tunnel binds ``0.0.0.0:<port>`` and tells
+    containers to call ``http://<host>:<port>``. Rollout workers on one host need
+    different ports, so the port is ``base_port + rank``.
 
-    Boxes on an AgentBox private network reach this URL through their proxy,
-    so the rollout worker's host must be reachable from the AgentBox hosts.
+    Containers on an AgentBox private network reach this URL through their
+    proxy, so the rollout worker's host must be reachable from the AgentBox hosts.
     """
     from verifiers.v1.configs.interception import (
         CustomTunnelConfig,

@@ -26,17 +26,17 @@ passes `META_API_KEY` to the `muse exec` process inside the container.
 | [`codex_container.py`](../examples/harnesses/codex_container.py) | Apptainer, `OPENAI_API_KEY` for `--prompt` | OpenAI's Codex CLI |
 | [`muse_container.py`](../examples/harnesses/muse_container.py) | Apptainer, `META_API_KEY` for `--prompt` | Meta's [Muse Code](https://dev.meta.ai/) |
 
-## RL sandboxes
+## RL containers
 
 [`examples/rl/`](../examples/rl/README.md) holds AgentBox helpers for RL frameworks and one example per
 framework. [`examples/rl/titan_rl`](../examples/rl/titan_rl) plugs AgentBox into
-[TitanRL](https://github.com/pytorch/torchtitan)'s TerminalBench recipe as the
-per-rollout sandbox, leasing boxes from an AgentBox container pool that runs as its
+[TitanRL](https://github.com/pytorch/torchtitan)'s TerminalBench recipe: every
+rollout runs in a container leased from an AgentBox container pool that runs as its
 own job. See its [README](../examples/rl/titan_rl/README.md).
 
 | Example | Needs | Focus |
 | --- | --- | --- |
-| [`examples/rl/titan_rl`](../examples/rl/titan_rl) | Slurm, Apptainer with fakeroot, TitanRL + Verifiers 0.5.0, GPUs | Per-rollout sandboxes with a private network |
+| [`examples/rl/titan_rl`](../examples/rl/titan_rl) | Slurm, Apptainer with fakeroot, TitanRL + Verifiers 0.5.0, GPUs | Per-rollout containers with a private network |
 
 [`ci`](../ci) holds the container smoke tests that CI runs
 against a cached SIF; pass `--local` to run them against
