@@ -60,13 +60,13 @@ async def test_container_sends_limits_to_worker_without_choosing_a_strategy(
     container._actor_mesh = actor
     if asynchronous:
         actor.create_staging_dir.choose = AsyncMock(return_value="/tmp/staging")
-        actor.start_instance.choose = AsyncMock(return_value=None)
+        actor.start_instance.choose = AsyncMock(return_value=[])
         actor.stop_instance.choose = AsyncMock()
         actor.cleanup_staging_dir.choose = AsyncMock()
         await container.astart()
     else:
         actor.create_staging_dir.choose.return_value.get.return_value = "/tmp/staging"
-        actor.start_instance.choose.return_value.get.return_value = None
+        actor.start_instance.choose.return_value.get.return_value = []
         container.start()
     assert actor.start_instance.choose.call_args.args[2] == [
         "--no-home",
