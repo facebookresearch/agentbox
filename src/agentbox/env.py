@@ -14,10 +14,9 @@
 
 """Process-environment helpers.
 
-Temporarily removes Slurm variables that would leak the submitting job's
-allocation into child ``sbatch`` submissions, keeps macOS temp paths short
-enough for Monarch's Unix-domain sockets, and keeps glibc from hoarding the
-large buffers that file transfers allocate.
+Discover missing launcher settings, remove Slurm allocation variables from
+child ``sbatch`` submissions, keep macOS temp paths short enough for Monarch's
+Unix-domain sockets, and keep glibc from hoarding file-transfer buffers.
 """
 
 from __future__ import annotations
@@ -27,7 +26,8 @@ import logging
 import os
 import sys
 import tempfile
-from collections.abc import Generator
+from collections.abc import Callable, Generator, Iterable, Mapping
+from pathlib import Path
 
 
 logger = logging.getLogger(__name__)
@@ -38,6 +38,9 @@ __all__ = [
     "scrubbed_slurm_env",
     "ensure_short_tmpdir",
     "bound_native_heap",
+    "discover_environment",
+    "discover_systemd_user_environment",
+    "EnvironmentDiscoverer",
 ]
 
 # glibc raises its mmap threshold (up to 32 MiB) whenever a large mmapped block
@@ -58,6 +61,61 @@ _SOCKET_SAFE_TMPDIR_LEN = 40
 # Slurm vars to keep when scrubbing — needed by the cluster task epilog
 # (``/etc/slurm/other-scripts/task_epilog.sh``) which uses ``set -u``.
 SLURM_KEEP: set[str] = {"SLURM_CLUSTER_NAME"}
+
+
+EnvironmentDiscoverer = Callable[[Mapping[str, str]], Mapping[str, str]]
+
+
+def discover_environment(
+    discoverers: Iterable[EnvironmentDiscoverer],
+    *,
+    environ: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Build a host subprocess environment with discovered service settings.
+
+    Use this when a worker's inherited environment omits variables that a
+    host program needs to locate services, such as a systemd user manager.
+    Pass the returned mapping to subprocess.run or subprocess.Popen as env.
+
+    Keep explicit configuration authoritative so host discovery cannot redirect
+    a program to a different service. Let callers rank fallback sources through
+    discoverer order and combine discoverers for related settings. Return an
+    independent environment so discovery for one program does not alter the
+    configuration of other tasks sharing the worker.
+    """
+    environment = dict(os.environ if environ is None else environ)
+    for discover in discoverers:
+        for name, value in discover(environment).items():
+            if not environment.get(name):
+                environment[name] = value
+    return environment
+
+
+def discover_systemd_user_environment(environ: Mapping[str, str]) -> dict[str, str]:
+    """Help programs launched by Linux batch workers find the systemd user manager.
+
+    Schedulers can omit session variables that an interactive login normally
+    provides. Recover those connection settings so programs such as Apptainer
+    can use an existing user manager for rootless resource limits. Respect
+    site-configured connections when supplying missing settings.
+
+    Return an empty mapping on other platforms or when runtime discovery fails.
+    """
+    if sys.platform != "linux":
+        return {}
+
+    runtime = environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.geteuid()}"
+    if not os.path.isdir(runtime) or not os.access(runtime, os.W_OK):
+        return {}
+
+    additions: dict[str, str] = {}
+    if not environ.get("XDG_RUNTIME_DIR"):
+        additions["XDG_RUNTIME_DIR"] = runtime
+    if not environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        bus = Path(runtime) / "bus"
+        if bus.is_socket():
+            additions["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
+    return additions
 
 
 def scrub_slurm_env() -> dict[str, str]:
