@@ -34,6 +34,7 @@ CgroupLimits = tuple[float | int | None, int | None, int | None]
 _MAX_MEMORY_BYTES = 2**63 - 1
 _PROC_CGROUP = Path("/proc/self/cgroup")
 _PROC_MOUNTINFO = Path("/proc/self/mountinfo")
+_CGROUP_MOUNT = Path("/sys/fs/cgroup")
 _SYSTEMD_RUNTIME = Path("/run/systemd/system")
 _SLURM_JOB_ID_ENV = "SLURM_JOB_ID"
 _CPU_PERIOD_US = 100_000
@@ -76,16 +77,17 @@ class _NativeLimitsUnavailable(RuntimeError):
 
 
 def preflight_native_limits(env: Mapping[str, str]) -> None:
-    """Check the host prerequisites Apptainer requires for rootless limits."""
+    """Check basic host prerequisites for rootless native cgroups."""
     if sys.platform != "linux" or os.geteuid() == 0:
-        # Native privileged installs may use cgroupfs and/or cgroup v1.
+        # Privileged installs may use either manager. Apptainer knows which
+        # manager its effective configuration selects.
         return
 
     problem: str | None = None
     runtime = env.get("XDG_RUNTIME_DIR")
     bus = env.get("DBUS_SESSION_BUS_ADDRESS", "")
-    if not _cgroup2_mounts():
-        problem = "cgroup v2 is not mounted"
+    if not any(mount.directory == _CGROUP_MOUNT for mount in _cgroup2_mounts()):
+        problem = f"cgroup v2 in unified mode is required at {_CGROUP_MOUNT}"
     elif not _SYSTEMD_RUNTIME.is_dir():
         problem = "systemd is not running as init"
     elif not runtime or not os.path.isdir(runtime) or not os.access(runtime, os.W_OK):

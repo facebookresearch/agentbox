@@ -109,9 +109,20 @@ def test_cgroup_launcher_fails_closed_when_enrollment_fails(tmp_path):
 
 def test_native_preflight_rejects_missing_systemd(hierarchy, tmp_path, monkeypatch):
     monkeypatch.setattr(cgroups, "_SYSTEMD_RUNTIME", tmp_path / "missing-systemd")
+    monkeypatch.setattr(cgroups, "_CGROUP_MOUNT", hierarchy.parent)
     monkeypatch.setattr(cgroups.sys, "platform", "linux")
     monkeypatch.setattr(os, "geteuid", lambda: 1234)
     with pytest.raises(RuntimeError, match="systemd is not running as init"):
+        cgroups.preflight_native_limits({})
+
+
+def test_native_preflight_rejects_a_hybrid_mount(hierarchy, monkeypatch):
+    monkeypatch.setattr(os, "geteuid", lambda: 1234)
+    cgroups._PROC_MOUNTINFO.write_text(
+        "28 24 0:25 / /sys/fs/cgroup rw - tmpfs tmpfs rw\n"
+        "29 28 0:26 / /sys/fs/cgroup/unified rw - cgroup2 cgroup rw\n"
+    )
+    with pytest.raises(RuntimeError, match="cgroup v2 in unified mode"):
         cgroups.preflight_native_limits({})
 
 
@@ -149,6 +160,7 @@ def test_delegation_supports_mount_of_job_subtree(hierarchy, monkeypatch):
 
 def test_native_strategy_is_preferred_when_supported(hierarchy, tmp_path, monkeypatch):
     monkeypatch.setattr(cgroups, "_SYSTEMD_RUNTIME", tmp_path)
+    monkeypatch.setattr(cgroups, "_CGROUP_MOUNT", hierarchy.parent)
     monkeypatch.setattr(os, "geteuid", lambda: 1234)
     env = {
         "XDG_RUNTIME_DIR": str(tmp_path),
@@ -238,16 +250,35 @@ def test_unavailable_delegation_never_starts_an_unlimited_instance(
     run.assert_not_called()
 
 
-def test_native_launch_failure_does_not_retry_with_delegation(monkeypatch):
+@pytest.mark.parametrize(
+    "uid, stderr, hint",
+    [
+        (1234, "boot failed", None),
+        (
+            1234,
+            "while applying cgroups config: cpu.max: no such file",
+            "systemd user manager",
+        ),
+        (
+            0,
+            "while applying cgroups config: systemd not running as init",
+            "default systemd manager",
+        ),
+    ],
+)
+def test_native_launch_failure_keeps_cause_and_never_starts_unlimited(
+    monkeypatch, uid, stderr, hint
+):
     delegated = MagicMock()
     monkeypatch.delenv("SLURM_JOB_ID", raising=False)
+    monkeypatch.setattr(os, "geteuid", lambda: uid)
     monkeypatch.setattr(cgroups, "preflight_native_limits", lambda _env: None)
     monkeypatch.setattr(cgroups, "create_delegated_cgroup", delegated)
     run = MagicMock(
-        side_effect=subprocess.CalledProcessError(1, "apptainer", stderr="boot failed")
+        side_effect=subprocess.CalledProcessError(1, "apptainer", stderr=stderr)
     )
     monkeypatch.setattr(subprocess, "run", run)
-    with pytest.raises(RuntimeError, match="boot failed"):
+    with pytest.raises(RuntimeError) as error:
         endpoint_method(_ContainerActor, "start_instance")(
             _ContainerActor(),
             "image.sif",
@@ -257,6 +288,10 @@ def test_native_launch_failure_does_not_retry_with_delegation(monkeypatch):
             [],
             limits=(0.5, 512 << 20, None),
         )
+    assert stderr in str(error.value)
+    if hint:
+        assert hint in str(error.value)
+    run.assert_called_once()
     assert run.call_args.args[0] == [
         "apptainer",
         "instance",

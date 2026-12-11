@@ -645,9 +645,26 @@ class _ContainerActor(Actor):
             # output). RuntimeError carries the full message verbatim.
             stdout_s = (e.stdout or "").strip() or "(empty)"
             stderr_s = (e.stderr or "").strip() or "(empty)"
+            hint = ""
+            if (
+                cgroup_hook is not None
+                and cgroup_hook.path is None
+                and "while applying cgroups config:" in stderr_s
+            ):
+                if os.geteuid() == 0:
+                    hint = (
+                        "\nCheck the worker's Apptainer cgroups configuration. "
+                        "The default systemd manager requires systemd as init."
+                    )
+                else:
+                    hint = (
+                        "\nNative rootless limits require `systemd cgroups = yes` in "
+                        "Apptainer and the requested controllers delegated to the "
+                        "systemd user manager."
+                    )
             raise RuntimeError(
                 f"apptainer instance start failed (rc={e.returncode})\n"
-                f"stdout:\n{stdout_s}\nstderr:\n{stderr_s}"
+                f"stdout:\n{stdout_s}\nstderr:\n{stderr_s}{hint}"
             ) from e
         finally:
             if not started and cgroup_hook is not None:
