@@ -50,16 +50,9 @@ or binary units, such as `"512M"` or `"0.5GiB"`.
 ```python
 from agentbox import ApptainerOptions, Container
 
-# Equal memory and memory_swap disable swap, so the limit is enforced promptly.
 options = ApptainerOptions(cpus=0.5, memory="512M", memory_swap="512M")
-with Container(machine, image="docker://python:3.12-slim", options=options) as box:
-    # Allocate 1 GiB inside a 512MiB container.
-    result = box.run(
-        ["python3", "-c", "data = bytearray(1024 * 1024 * 1024)"],
-        timeout=30,
-    )
-    assert result.returncode != 0, "Expected the allocation to exceed the memory limit"
-    print(f"Allocation exited with code {result.returncode}")
+with Container(machine, image="python-3.12.sif", options=options) as box:
+    box.run(["python3", "--version"])
 ```
 
 `memory_swap` is the combined memory and swap limit. Set it equal to `memory`
@@ -71,6 +64,8 @@ On a rootless Slurm worker, enable cgroup v2 delegation for the worker step
 using your site's Slurm options. AgentBox discovers the delegation within the
 job automatically.
 
+Run the [cgroup demo](../examples/cgroup_demo.py) with a prebuilt Python SIF
+visible to the local or Slurm worker to verify limits on your infrastructure.
 See [`cgroups.py`](../src/agentbox/cgroups.py) for implementation details.
 
 ## Files
