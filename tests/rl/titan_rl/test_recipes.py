@@ -55,10 +55,11 @@ def test_recipe_uses_agentbox(name: str) -> None:
         assert worker.service_file is None
         assert type(config.actor_system) is ColocatedActorSystem.Config
         assert config.actor_system.sif_dir == "/sif"
-        assert config.actor_system.max_containers_per_host == 112
+        assert config.actor_system.max_containers_per_host == 96
+        assert config.actor_system.trainer_hosts
         loop = config.async_loop
         in_flight = loop.num_prompts_per_train_step * loop.num_samples_per_prompt
-        assert in_flight * (loop.target_offpolicy_steps + 1) == 128
+        assert in_flight * (loop.target_offpolicy_steps + 1) == 256
     env = config.launcher.env
     assert env["AGENTBOX_SIF_DIR"] == "/sif"
     assert env["AGENTBOX_CONTAINER_POOL_FILE"] == "/tmp/run.service.json"

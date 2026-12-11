@@ -78,6 +78,7 @@ def _with_agentbox(
     *,
     mode: Mode,
     max_containers_per_host: int = 64,
+    trainer_hosts: bool = False,
 ) -> Controller.Config:
     """Return *config* with AgentBox as runtime and rollout worker (and actor system)."""
     from agentbox.applications.verifiers_runtime import AgentBoxRuntimeConfig
@@ -120,6 +121,7 @@ def _with_agentbox(
             **base_fields,
             sif_dir=os.environ.get("AGENTBOX_SIF_DIR", ""),
             max_containers_per_host=max_containers_per_host,
+            trainer_hosts=trainer_hosts,
         )
     return config
 
@@ -169,8 +171,9 @@ def _qwen35_9b(mode: Mode) -> Controller.Config:
     Standalone: up to ~1536 live containers (12 prompts x 32 samples x 4 in
     flight); give the service that many slots (e.g. ``--num-workers 24
     --max-containers-per-host 64``).
-    Colocated: the 2 generator hosts can't hold that many, so 128 rollouts are in
-    flight (4 prompts x 16 samples x 2) plus an 89-task validation, on 112
+    Colocated: the job's 4 hosts (2 generator, 2 trainer; ``trainer_hosts``)
+    can't hold that many, so up to 256 rollouts are in flight (4 prompts x 16
+    samples x 4: up to 3 steps off-policy) plus an 89-task validation, on up to 96
     containers per host. Acquires that wait for a slot count against Verifiers'
     setup timeout.
     """
@@ -200,9 +203,11 @@ def _qwen35_9b(mode: Mode) -> Controller.Config:
             config.async_loop,
             num_prompts_per_train_step=4,
             num_samples_per_prompt=16,
-            target_offpolicy_steps=1,
+            target_offpolicy_steps=3,
         )
-        return _with_agentbox(config, mode=mode, max_containers_per_host=112)
+        return _with_agentbox(
+            config, mode=mode, max_containers_per_host=96, trainer_hosts=True
+        )
     return _with_agentbox(config, mode=mode)
 
 
