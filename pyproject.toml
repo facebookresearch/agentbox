@@ -30,6 +30,8 @@ dependencies = [
 
 [project.optional-dependencies]
 container-pool = ["aiohttp>=3.12"]
+# proxpi 1.3.x: the package cache patches its private file cache (see _server.py).
+package-cache = ["proxpi>=1.3.1,<1.4", "gunicorn>=22"]
 dev = [
     "ruff-api==0.2.1",
     "stdlibs==2025.10.28",
@@ -42,6 +44,7 @@ dev = [
     "mypy>=1.0.0",
     "psutil>=5.9.0",
     "aiohttp>=3.12",  # the container pool's tests
+    "proxpi>=1.3.1,<1.4",  # the package cache's tests
 ]
 
 [tool.setuptools.packages.find]
