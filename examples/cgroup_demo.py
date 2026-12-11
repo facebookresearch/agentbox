@@ -20,7 +20,7 @@ The worker needs native Apptainer resource limits or a delegated cgroup subtree.
 Use a prebuilt SIF: image conversion can run out of memory under the demo's limits.
 
 Local worker
-    apptainer pull python-3.12.sif docker://python:3.12-slim
+    apptainer build python-3.12.sif examples/images/python.def
     python examples/cgroup_demo.py --image python-3.12.sif
 
 Slurm worker with a prebuilt SIF on shared storage
