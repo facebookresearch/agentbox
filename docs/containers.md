@@ -41,6 +41,40 @@ The exact command construction and validation live in
 [`container.py`](../src/agentbox/actors/container.py) and are covered by
 [`tests/test_external_container.py`](../tests/test_external_container.py).
 
+## CPU and memory limits
+
+Set `cpus` and `memory` to limit a container and its execs. AgentBox checks
+which resource limits the worker can enforce before starting the instance.
+See Apptainer's [resource limit documentation](https://apptainer.org/docs/user/main/cgroups.html#command-line-limit-flags)
+for the native implementation (which may depend on particular features of your
+system installation, such as cgroup v2, a systemd user manager, and a user D-Bus
+session). In addition to `mem`, the `memory_swap` setting matches Apptainer's
+[`--memory-swap`](https://apptainer.org/docs/user/main/cgroups.html#memory-limits)
+(memory plus swap, `"-1"` for unlimited); when unset, the container can also
+swap up to `memory`.
+
+If a rootless worker lacks Apptainer's native prerequisites, AgentBox currently falls back
+to a cgroup v2 subtree delegated to the worker's user, which must have the `cpu` and
+`memory` controllers enabled. This delegated mode creates a child cgroup per container.
+Either backend may require infrastructure changes to enable, and some platforms
+only delegate cgroups when the worker is launched with specific flags.
+Therefore, you should explicitly test that this feature works on your infrastructure.
+
+```python
+from agentbox import ApptainerOptions, Container
+
+# Equal memory and memory_swap disable swap, so the limit is enforced promptly.
+options = ApptainerOptions(cpus=0.5, memory="512M", memory_swap="512M")
+with Container(machine, image="docker://python:3.12-slim", options=options) as box:
+    # Allocate 1 GiB inside a 512MiB container.
+    result = box.run(
+        ["python3", "-c", "data = bytearray(1024 * 1024 * 1024)"],
+        timeout=30,
+    )
+    assert result.returncode != 0, "Expected the allocation to exceed the memory limit"
+    print(f"Allocation exited with code {result.returncode}")
+```
+
 ## Files
 
 `upload` and `download` move files and directories through a private,

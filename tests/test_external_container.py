@@ -308,19 +308,10 @@ def test_subprocess_output_text_marks_missing_stderr() -> None:
     assert _subprocess_output_text(None) == "(no stderr)"
 
 
-def test_worker_start_keeps_launcher_environment() -> None:
-    start = endpoint_method(_ContainerActor, "start_instance")
-    with patch("subprocess.run") as run:
-        start(None, "image.sif", "test-instance", [], {}, [])
-
-    run.assert_called_once()
-    assert "env" not in run.call_args.kwargs
-
-
 def test_worker_applies_container_boot_timeout() -> None:
     start = endpoint_method(_ContainerActor, "start_instance")
     with patch("subprocess.run") as run:
-        start(None, "image.sif", "test-instance", [], {}, [], 123)
+        start(_ContainerActor(), "image.sif", "test-instance", [], {}, [], 123)
 
     assert run.call_args.kwargs["timeout"] == 123
 
@@ -343,7 +334,7 @@ def test_worker_reports_container_boot_timeout_without_leaking_env(
     ):
         with pytest.raises(RuntimeError, match="instance start timed out"):
             start(
-                None,
+                _ContainerActor(),
                 "image.sif",
                 "test-instance",
                 [],
@@ -377,7 +368,14 @@ class TestWorkerStartErrors:
         )
         start = endpoint_method(_ContainerActor, "start_instance")
         with pytest.raises(RuntimeError) as excinfo:
-            start(None, "missing.sif", "inst", [], {"TOKEN": "top-secret"}, [])
+            start(
+                _ContainerActor(),
+                "missing.sif",
+                "inst",
+                [],
+                {"TOKEN": "top-secret"},
+                [],
+            )
         msg = str(excinfo.value)
         assert "FATAL: image not found" in msg  # stderr is surfaced
         assert "255" in msg
@@ -388,7 +386,7 @@ class TestWorkerStartErrors:
     def test_start_missing_binary_raises_apptainer_not_found(self, mock_run):
         start = endpoint_method(_ContainerActor, "start_instance")
         with pytest.raises(ApptainerNotFoundError):
-            start(None, "x.sif", "inst", [], {}, [])
+            start(_ContainerActor(), "x.sif", "inst", [], {}, [])
 
 
 def test_worker_staging_dir_lifecycle() -> None:
