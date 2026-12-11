@@ -36,6 +36,21 @@ one, commands run in `/`.
   <key>.sif docker-daemon://<tag>`, or an Apptainer definition written from the
   Dockerfile.
 
+A TMax image also needs what its grader imports. A task's `tests/test.sh` writes
+a pytest file and runs `python3 -m pytest` on it without installing anything,
+and many graders import packages the task's `setup.sh` doesn't install (82 of
+the first 500 TMax tasks: `requests`, `numpy`, `pandas`, `scipy`,
+`scikit-learn`, ...); AI2's amd64 images have them. Install `pytest` and each
+grader's imports in its image. A grader that can't import scores 0, like a
+failed task, so a missing package silently zeroes a task's reward: check each
+image by grading its untouched task, which should score 0 from failed
+assertions, with no `ModuleNotFoundError` in the grader's output.
+
+Build an image for every task in the training set. TitanRL's
+`torchtitan/rl/examples/verifiers/terminal_bench/prepare_tmax.py` exports TMax
+tasks as a Harbor dataset (its usage example exports 500 with `--limit 500`);
+in our runs, a training set of a few dozen tasks was too small to show learning.
+
 Harbor's agent setup expects `tmux` and `asciinema` in the image; add them to
 images that lack them.
 
