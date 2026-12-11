@@ -66,9 +66,12 @@ with Container(machine, image="docker://python:3.12-slim", options=options) as b
 to disable swap, or use `"-1"` for unlimited swap. Leaving it unset or setting
 it to `"0"` allows as much swap as `memory` on workers with swap accounting.
 
-See [Apptainer's resource limit documentation](https://apptainer.org/docs/user/main/cgroups.html#command-line-limit-flags)
-for native limits. If native limits are unavailable on a rootless worker,
-enable cgroup v2 delegation using your site's worker options.
+Outside Slurm, limits use [Apptainer's native cgroup support](https://apptainer.org/docs/user/main/cgroups.html#command-line-limit-flags).
+On a rootless Slurm worker, enable cgroup v2 delegation for the worker step
+using your site's Slurm options. AgentBox discovers the delegation within the
+job automatically.
+
+See [`cgroups.py`](../src/agentbox/cgroups.py) for implementation details.
 
 ## Files
 

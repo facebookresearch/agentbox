@@ -35,6 +35,7 @@ _MAX_MEMORY_BYTES = 2**63 - 1
 _PROC_CGROUP = Path("/proc/self/cgroup")
 _PROC_MOUNTINFO = Path("/proc/self/mountinfo")
 _SYSTEMD_RUNTIME = Path("/run/systemd/system")
+_SLURM_JOB_ID_ENV = "SLURM_JOB_ID"
 _CPU_PERIOD_US = 100_000
 _REMOVE_TIMEOUT_S = 10.0
 _KILL_GRACE_S = 5.0
@@ -136,10 +137,12 @@ def parse_memory_limits(memory: str, memory_swap: str | None) -> tuple[int, int 
     return memory_bytes, swap_bytes
 
 
-def _delegated_parent(required: set[str]) -> Path:
-    """Find an existing delegation above this process in the visible hierarchy."""
+def _delegated_parent(job_id: str, required: set[str]) -> Path:
+    """Find a writable ancestor no higher than the worker's Slurm job cgroup."""
     if sys.platform != "linux":
-        raise RuntimeError("Delegated resource limits require Linux cgroup v2")
+        raise RuntimeError("Slurm resource limits require Linux cgroup v2")
+    if not re.fullmatch(r"[0-9]+", job_id):
+        raise RuntimeError("Cannot discover Slurm cgroup: invalid SLURM_JOB_ID")
     member = next(
         (
             Path(line[3:])
@@ -148,44 +151,37 @@ def _delegated_parent(required: set[str]) -> Path:
         ),
         None,
     )
-    mounts = _cgroup2_mounts()
-    if member is None or ".." in member.parts or not mounts:
-        raise RuntimeError("Cannot resolve the worker's cgroup v2 hierarchy")
+    job = f"job_{job_id}"
+    if member is None or ".." in member.parts or member.parts.count(job) != 1:
+        raise RuntimeError("Cannot verify the worker's Slurm job in its cgroup v2 path")
+    job_root = Path(*member.parts[: member.parts.index(job) + 1])
 
-    # Prefer a mount that exposes the worker's ancestors, not just a bind
-    # mount of its leaf. Never search outside the mounted hierarchy.
-    missing_controllers: str | None = None
-    for mount in sorted(mounts, key=lambda m: len(m.root.parts)):
+    for mount in sorted(_cgroup2_mounts(), key=lambda m: len(m.root.parts)):
         if not mount.writable or not member.is_relative_to(mount.root):
             continue
         current = mount.directory / member.relative_to(mount.root)
         if not (current / "cgroup.procs").is_file():
             continue
-        # The worker's own cgroup holds its processes, so the kernel won't
-        # enable controllers for children there. Start at its parent.
-        for path in current.parents:
-            if not path.is_relative_to(mount.directory):
+        # A mount may expose only a subtree of the job. Stay within both.
+        boundary = mount.directory
+        if job_root.is_relative_to(mount.root):
+            boundary /= job_root.relative_to(mount.root)
+        for parent in current.parents:
+            if not parent.is_relative_to(boundary):
                 break
-            if path == mount.directory and mount.root == Path("/"):
-                break  # Never create containers at the hierarchy root.
-            if path.stat().st_uid != os.geteuid():
-                continue
-            if not os.access(path, os.W_OK | os.X_OK):
-                continue
-            if not os.access(path / "cgroup.procs", os.W_OK):
-                continue
-            enabled = set((path / "cgroup.subtree_control").read_text().split())
-            if missing := required - enabled:
-                # A higher delegated ancestor may still enable the controllers.
-                controllers = "/".join(sorted(missing))
-                missing_controllers = missing_controllers or (
-                    f"Delegated cgroup has no enabled {controllers} controller"
+            if (
+                parent.stat().st_uid == os.geteuid()
+                and os.access(parent, os.W_OK | os.X_OK)
+                and os.access(parent / "cgroup.procs", os.W_OK)
+                and required.issubset(
+                    (parent / "cgroup.subtree_control").read_text().split()
                 )
-                continue
-            return path
+            ):
+                return parent
+    controllers = ", ".join(sorted(required))
     raise RuntimeError(
-        missing_controllers
-        or "No writable cgroup v2 subtree was delegated to this worker"
+        f"No writable cgroup v2 delegation in the Slurm job with {controllers} "
+        "enabled. Enable cgroup delegation for the worker step."
     )
 
 
@@ -200,7 +196,11 @@ def _has_swap_accounting(group: Path) -> bool:
 
 
 def create_delegated_cgroup(
-    cpus: float | int | None, memory: int | None, memory_swap: int | None = None
+    cpus: float | int | None,
+    memory: int | None,
+    memory_swap: int | None = None,
+    *,
+    job_id: str,
 ) -> str:
     """Create a limited child without modifying the delegating parent's settings."""
     controls: list[tuple[str, str, str]] = []
@@ -212,7 +212,7 @@ def create_delegated_cgroup(
         total = memory_swap if memory_swap is not None else 2 * memory
         swap = "max" if total == -1 else str(total - memory)
         controls.append(("memory", "memory.swap.max", swap))
-    parent = _delegated_parent({controller for controller, _, _ in controls})
+    parent = _delegated_parent(job_id, {controller for controller, _, _ in controls})
     group = parent / f"agentbox-{uuid.uuid4().hex}"
     group.mkdir()
     try:
@@ -363,7 +363,9 @@ class _DelegatedCgroupHook(_CgroupHook):
 
     def prepare(self, env: Mapping[str, str]) -> None:
         """Create and limit the child cgroup on the worker, without systemd."""
-        self.path = create_delegated_cgroup(self._cpus, self._memory, self._memory_swap)
+        self.path = create_delegated_cgroup(
+            self._cpus, self._memory, self._memory_swap, job_id=env[_SLURM_JOB_ID_ENV]
+        )
 
     def wrap(self, argv: list[str]) -> list[str]:
         """Move launchers before exec; never run them without the prepared cgroup."""
@@ -386,18 +388,15 @@ def native_limit_args(limits: CgroupLimits) -> list[str]:
 def _prepare_cgroup_hook(
     limits: CgroupLimits, env: Mapping[str, str], start_args: Sequence[str]
 ) -> _CgroupHook:
-    """Prefer native limits; only fall back on a detected missing prerequisite."""
-    native = _NativeCgroupHook(*limits)
-    try:
-        native.prepare(env)
-    except _NativeLimitsUnavailable as native_error:
+    """Keep Slurm limits inside the job; use native Apptainer limits elsewhere."""
+    if _SLURM_JOB_ID_ENV in env:
+        if os.geteuid() == 0:
+            raise RuntimeError("Slurm cgroup discovery requires a rootless worker")
         delegated = _DelegatedCgroupHook(*limits)
-        try:
-            delegated.validate(start_args)
-            delegated.prepare(env)
-        except (OSError, RuntimeError, ValueError) as exc:
-            raise RuntimeError(
-                f"{native_error}; delegated limits unavailable: {exc}"
-            ) from exc
+        delegated.validate(start_args)
+        delegated.prepare(env)
         return delegated
+
+    native = _NativeCgroupHook(*limits)
+    native.prepare(env)
     return native
