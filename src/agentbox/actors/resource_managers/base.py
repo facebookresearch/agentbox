@@ -37,7 +37,14 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable
 
-from agentbox.actors.mesh_schema import base_name, make_name, make_scoped_name
+from agentbox.actors.mesh_schema import (
+    base_name,
+    is_internal_droppable,
+    make_name,
+    make_scoped_name,
+    MeshType,
+    parse_name,
+)
 from monarch.actor import Actor, endpoint
 
 
@@ -324,14 +331,27 @@ class ResourceManager(Actor):
     def __supervise__(self, failure: Any) -> bool:
         """Handle Monarch supervision events when a worker proc-mesh dies.
 
-        Returns ``True`` if the failure is handled (belongs to a registered
-        worker); ``False`` to propagate it up the tree.
+        Returns ``True`` if the failure is handled (a registered or retired
+        heartbeat, or a Monarch-internal mesh on a worker); ``False`` to
+        propagate it up the tree.
         """
+        # Monarch-internal actors (e.g. log_level-*) on the heartbeat procs die
+        # with the worker.
+        if is_internal_droppable(failure.mesh_name):
+            logger.debug("Dropping Monarch-internal fault for %s", failure.mesh_name)
+            return True
         # A fault's mesh_name is the actor name with a random suffix appended
         # (``<name>-<rand>``); strip it to match the registered mesh name.
         mesh_name = base_name(failure.mesh_name)
         slot_key = self._mesh_name_to_slot.get(mesh_name)
         if slot_key is None:
+            # This actor spawns only heartbeat meshes, so an unregistered one
+            # belongs to a slot already evicted or stopped (e.g. its worker was
+            # reported dead by the client first).
+            parsed = parse_name(mesh_name)
+            if parsed is not None and parsed.mesh_type is MeshType.HEARTBEAT:
+                logger.debug("Dropping fault of retired heartbeat %s", mesh_name)
+                return True
             return False
         logger.error(
             "Worker supervision failure for slot %s: %s", slot_key, failure.report()

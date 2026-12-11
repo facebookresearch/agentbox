@@ -50,9 +50,10 @@ _FAULT_SCOPE_SEPARATOR = "__"
 # Monarch-internal mesh names (not agentbox-owned) whose faults are always a
 # co-symptom of a proc/host death that an agentbox actor on the same proc reports
 # authoritatively.  Monarch's per-proc logging mesh is named ``log_forwarder-*``
-# in current releases and ``logger-*`` in older releases. ``host_agent`` is the
+# in current releases and ``logger-*`` in older releases; ``log_level-*`` is the
+# log-level setter Monarch spawns on every proc mesh. ``host_agent`` is the
 # host-mesh drain agent (emits DrainHost/broken-link faults during host teardown).
-INTERNAL_DROP_PREFIXES = ("log_forwarder-", "logger-", "host_agent")
+INTERNAL_DROP_PREFIXES = ("log_forwarder-", "logger-", "log_level-", "host_agent")
 
 
 class MeshType(Enum):
