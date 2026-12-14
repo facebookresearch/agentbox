@@ -76,7 +76,9 @@ _ACCEPT_RETRY = 0.1  # pause after a failed accept, e.g. out of open files
 
 logger = logging.getLogger("netshim")
 # The container a connection came from, for log lines.
-_box_key: contextvars.ContextVar[str] = contextvars.ContextVar("box", default="-")
+_container_key: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "container", default="-"
+)
 
 # Run with ``python -I -S -c`` so the helper imports only the standard library
 # and stays single-threaded: setns(2) into a user namespace fails in a
@@ -165,7 +167,7 @@ async def _splice(
     try:
         await asyncio.gather(_pipe(a[0], b[1]), _pipe(b[0], a[1]))
     except OSError as error:
-        logger.info("[%s] %s: %s", _box_key.get(), label, _reason(error))
+        logger.info("[%s] %s: %s", _container_key.get(), label, _reason(error))
         for writer in (a[1], b[1]):
             # The failed side is already closing; reset (RST) the other, rather
             # than ending it cleanly (FIN).
@@ -213,7 +215,7 @@ class ForwardProxy:
         except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, OSError):
             pass  # e.g. no complete request head, or a reset (OSError includes timeouts)
         except Exception:
-            logger.exception("[%s] proxy error", _box_key.get())
+            logger.exception("[%s] proxy error", _container_key.get())
         finally:
             writer.close()
 
@@ -232,7 +234,9 @@ class ForwardProxy:
         try:
             remote = await asyncio.wait_for(dial, _CONNECT_TIMEOUT)
         except OSError as error:
-            logger.warning("[%s] upstream proxy: %s", _box_key.get(), _reason(error))
+            logger.warning(
+                "[%s] upstream proxy: %s", _container_key.get(), _reason(error)
+            )
             # Read the request first: closing on unread data would reset the
             # connection and lose the reply.
             await self._head(reader)
@@ -294,18 +298,18 @@ class ForwardProxy:
             await self._reply(writer, 400, "Bad Request")
             return None
         except TimeoutError:
-            logger.warning("[%s] %s: lookup timed out", _box_key.get(), host)
+            logger.warning("[%s] %s: lookup timed out", _container_key.get(), host)
             await self._reply(writer, 504, "Gateway Timeout")
             return None
         except OSError as error:
-            logger.warning("[%s] %s: %s", _box_key.get(), host, error)
+            logger.warning("[%s] %s: %s", _container_key.get(), host, error)
             await self._reply(writer, 502, "Bad Gateway")
             return None
         addresses = list(dict.fromkeys(str(info[4][0]) for info in infos))
         if not self.policy(host, port, addresses):
             logger.warning(
                 "[%s] %s:%d (%s): refused by policy",
-                _box_key.get(), host, port, ", ".join(addresses),
+                _container_key.get(), host, port, ", ".join(addresses),
             )  # fmt: skip
             await self._reply(writer, 403, "Forbidden")
             return None
@@ -318,7 +322,7 @@ class ForwardProxy:
                 errors.append(f"{address}: {_reason(error)}")
         logger.warning(
             "[%s] %s:%d unreachable (%s)",
-            _box_key.get(), host, port, "; ".join(errors),
+            _container_key.get(), host, port, "; ".join(errors),
         )  # fmt: skip
         await self._reply(writer, 502, "Bad Gateway")
         return None
@@ -394,7 +398,7 @@ async def instance_pid(instance: str) -> int:
 
 
 @dataclasses.dataclass(eq=False)
-class _Box:
+class _Container:
     """An attached container: the task serving its listener, and the tasks of
     its connections."""
 
@@ -408,14 +412,14 @@ class PrivateNetworkService:
     def __init__(self, port: int = DEFAULT_PORT, proxy: ForwardProxy | None = None):
         self.port = port
         self.proxy = proxy or ForwardProxy()
-        self.boxes: dict[str, _Box] = {}
+        self.containers: dict[str, _Container] = {}
         self.connections = 0
 
     async def attach(self, key: str, pid: int | None = None) -> None:
         """Serve the proxy port in the network of the Apptainer instance named
         *key* (or of process *pid*, which may share the service's network:
         tests attach themselves), until :meth:`detach` or the process exits."""
-        if key in self.boxes:
+        if key in self.containers:
             raise RuntimeError(f"{key!r} is already attached")
         if pid is None:
             pid = await instance_pid(key)
@@ -430,7 +434,7 @@ class PrivateNetworkService:
         except BaseException:
             os.close(exited)
             raise
-        if key in self.boxes:  # attached while the helper ran
+        if key in self.containers:  # attached while the helper ran
             listener.close()
             os.close(exited)
             raise RuntimeError(f"{key!r} is already attached")
@@ -438,31 +442,31 @@ class PrivateNetworkService:
         listener.setblocking(False)
         connections: set[asyncio.Task[None]] = set()
         task = loop.create_task(self._accept(key, listener, connections))
-        box = self.boxes[key] = _Box(task, connections)
-        loop.add_reader(exited, self._exited, key, box)
+        container = self.containers[key] = _Container(task, connections)
+        loop.add_reader(exited, self._exited, key, container)
         # A done callback, unlike a finally, also runs for a task cancelled
         # before it started.
         task.add_done_callback(
-            functools.partial(self._release, key, box, listener, exited)
+            functools.partial(self._release, key, container, listener, exited)
         )
         logger.info("[%s] attached (pid %d)", key, pid)
 
     def detach(self, key: str) -> None:
         """Stop serving *key*: close its listener and its open connections."""
-        box = self.boxes.pop(key, None)
-        if box is not None:
+        container = self.containers.pop(key, None)
+        if container is not None:
             logger.info("[%s] detached", key)
-            box.task.cancel()
+            container.task.cancel()
 
-    def _exited(self, key: str, box: _Box) -> None:
-        if self.boxes.get(key) is box:
+    def _exited(self, key: str, container: _Container) -> None:
+        if self.containers.get(key) is container:
             logger.info("[%s] process exited", key)
             self.detach(key)
 
     def _release(
         self,
         key: str,
-        box: _Box,
+        container: _Container,
         listener: socket.socket,
         exited: int,
         task: asyncio.Task[None],
@@ -470,17 +474,17 @@ class PrivateNetworkService:
         task.get_loop().remove_reader(exited)
         os.close(exited)
         listener.close()
-        for connection in box.connections:
+        for connection in container.connections:
             connection.cancel()
-        if not task.cancelled() and self.boxes.get(key) is box:  # it failed
+        if not task.cancelled() and self.containers.get(key) is container:  # it failed
             logger.error("[%s] stopped serving: %r", key, task.exception())
-            del self.boxes[key]
+            del self.containers[key]
 
     async def _accept(
         self, key: str, listener: socket.socket, connections: set[asyncio.Task[None]]
     ) -> None:
         """Accept connections on *listener* until cancelled."""
-        _box_key.set(key)  # connection tasks inherit it
+        _container_key.set(key)  # connection tasks inherit it
         loop = asyncio.get_running_loop()
         failing = False
         while True:
@@ -513,9 +517,11 @@ class PrivateNetworkService:
             elif words[:1] == ["detach"] and len(words) == 2:
                 self.detach(words[1])
             elif words == ["stats"]:
-                active = sum(len(box.connections) for box in self.boxes.values())
+                active = sum(
+                    len(container.connections) for container in self.containers.values()
+                )
                 return (
-                    f"ok containers={len(self.boxes)} active={active} "
+                    f"ok containers={len(self.containers)} active={active} "
                     f"connections={self.connections}"
                 )
             else:

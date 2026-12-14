@@ -24,7 +24,7 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = [
-    "torchmonarch>=0.7.0",
+    "torchmonarch>=0.8.1",
     "cloudpickle>=3.0.0",
 ]
 

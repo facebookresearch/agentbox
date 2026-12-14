@@ -26,11 +26,11 @@ with AgentBoxManager.create_local(num_workers=1) as manager:
             "docker://python:3.13-slim-bookworm",
             options=network.container_options(),  # userns=True, network="none"
             env=network.container_env(),
-        ) as box:
-            network.attach(box)  # until network.detach(box) or the container stops
+        ) as container:
+            network.attach(container)  # until network.detach(container) or it stops
             url = "https://pypi.org/simple/"
             code = f"import urllib.request as u; print(u.urlopen({url!r}).status)"
-            print(box.run(["python3", "-c", code], check=True).stdout.strip())  # 200
+            print(container.run(["python3", "-c", code], check=True).stdout.strip())  # 200
 ```
 
 `container_options(options)` returns your options with `network="none"`
@@ -54,8 +54,8 @@ credentials): the service doesn't read the worker's proxy variables.
   can't configure these rules (`allow_destination` in `netshim_service.py`);
   with `upstream=`, the upstream proxy applies its own.
 - Nothing outside a container can connect to its servers; only processes in
-  the container (`box.run`, `box.spawn`) reach them. The proxy takes port 3128
-  (`port=`) in each container.
+  the container (`Container.run`, `Container.spawn`) reach them. The proxy
+  takes port 3128 (`port=`) in each container.
 - One service serves all of a worker's containers, with no per-container limit
   on connections or bandwidth, so one busy container can use up the service's
   open files for all of them. If the service dies, they all lose the network,

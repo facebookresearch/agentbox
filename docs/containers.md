@@ -41,6 +41,33 @@ The exact command construction and validation live in
 [`container.py`](../src/agentbox/actors/container.py) and are covered by
 [`tests/test_external_container.py`](../tests/test_external_container.py).
 
+## CPU and memory limits
+
+Set `cpus` and `memory` in `ApptainerOptions` to limit a container and its
+execs. `cpus` accepts fractions. Set `memory` to a positive size string in bytes
+or binary units, such as `"512M"` or `"0.5GiB"`.
+
+```python
+from agentbox import ApptainerOptions, Container
+
+options = ApptainerOptions(cpus=0.5, memory="512M", memory_swap="512M")
+with Container(machine, image="python-3.12.sif", options=options) as box:
+    box.run(["python3", "--version"])
+```
+
+`memory_swap` is the combined memory and swap limit. Set it equal to `memory`
+to disable swap, or use `"-1"` for unlimited swap. Leaving it unset or setting
+it to `"0"` allows as much swap as `memory` on workers with swap accounting.
+
+Outside Slurm, limits use [Apptainer's native cgroup support](https://apptainer.org/docs/user/main/cgroups.html#command-line-limit-flags).
+On a rootless Slurm worker, enable cgroup v2 delegation for the worker step
+using your site's Slurm options. AgentBox discovers the delegation within the
+job automatically.
+
+Run the [cgroup demo](../examples/cgroup_demo.py) with a prebuilt Python SIF
+visible to the local or Slurm worker to verify limits on your infrastructure.
+See [`cgroups.py`](../src/agentbox/cgroups.py) for implementation details.
+
 ## Files
 
 `upload` and `download` move files and directories through a private,
