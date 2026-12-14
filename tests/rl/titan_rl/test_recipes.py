@@ -82,6 +82,13 @@ def test_launcher_env_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
         recipes.rl_grpo_qwen35_9b_terminal_bench_agentbox_standalone_slurm()
 
 
+def test_container_limits_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    name = "rl_grpo_qwen35_9b_terminal_bench_agentbox_colocated_slurm"
+    assert getattr(recipes, name)().actor_system.container_limits  # on by default
+    monkeypatch.setenv("AGENTBOX_CONTAINER_LIMITS", "0")
+    assert not getattr(recipes, name)().actor_system.container_limits
+
+
 def test_standalone_needs_a_service_file(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AGENTBOX_CONTAINER_POOL_FILE")
     with pytest.raises(ValueError, match="AGENTBOX_CONTAINER_POOL_FILE"):
