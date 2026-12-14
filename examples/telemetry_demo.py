@@ -17,15 +17,15 @@
 
 Runs several jobs at once under :class:`agentbox.telemetry.profile`, each on
 its own local worker: one thread per job, or with ``--async`` one asyncio task
-per job on a single event loop. Each job uploads files, runs commands, and
-optionally starts a container. Then it:
+per job on a single event loop. Each job uploads files, runs commands,
+downloads and verifies the files, and optionally starts a container. Then it:
 
 1. prints a table of span counts and durations by name;
 2. writes a Chrome trace to open in Perfetto, with a track group per process
    (client, resource manager, each worker) and a track per thread or
    concurrent task.
 
-The trace mixes AgentBox's own spans (acquiring machines, commands, uploads,
+The trace mixes AgentBox's own spans (acquiring machines, commands, file transfers,
 containers) with the demo's, made with :func:`~agentbox.telemetry.span` and
 :func:`~agentbox.telemetry.traced`.
 
@@ -60,7 +60,9 @@ import argparse
 import asyncio
 import os
 import tempfile
+import uuid
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from agentbox import AgentBoxManager, Container, Machine
 from agentbox.telemetry import configure_otel, OtelConfig, profile, span, traced
@@ -102,16 +104,27 @@ def prepare_inputs(root: str, index: int) -> None:
             f.write("x\n" * 10_000 * (index + 1))
 
 
+def verify_download(source: str, downloaded: str) -> None:
+    expected = {path.name: path.read_bytes() for path in Path(source).iterdir()}
+    actual = {path.name: path.read_bytes() for path in Path(downloaded).iterdir()}
+    assert actual == expected, "downloaded inputs differ from the original files"
+
+
 def job(machine: Machine, index: int, image: str | None) -> None:
-    remote = f"/tmp/agentbox-telemetry-demo-{index}"
-    with tempfile.TemporaryDirectory() as tmp:
-        prepare_inputs(tmp, index)
-        machine.upload(tmp, remote)
-    for step in range(index + 2):
-        with span("demo.step", step=step):
-            machine.run(["sleep", "0.1"])
-            machine.run(f"cat {remote}/*.txt | wc -l")
-    machine.run(["rm", "-rf", remote])
+    remote = f"/tmp/agentbox-telemetry-demo-{uuid.uuid4().hex}"
+    with tempfile.TemporaryDirectory() as inputs, tempfile.TemporaryDirectory() as out:
+        prepare_inputs(inputs, index)
+        try:
+            machine.upload(inputs, remote)
+            for step in range(index + 2):
+                with span("demo.step", step=step):
+                    machine.run(["sleep", "0.1"])
+                    machine.run(f"cat {remote}/*.txt | wc -l")
+            downloaded = os.path.join(out, "downloaded")
+            machine.download(remote, downloaded)
+            verify_download(inputs, downloaded)
+        finally:
+            machine.run(["rm", "-rf", remote])
     if image is not None:
         with Container(machine, image=image) as box:
             box.run(["true"])
@@ -119,15 +132,20 @@ def job(machine: Machine, index: int, image: str | None) -> None:
 
 async def ajob(machine: Machine, index: int, image: str | None) -> None:
     """Async-native counterpart of :func:`job`."""
-    remote = f"/tmp/agentbox-telemetry-demo-{index}"
-    with tempfile.TemporaryDirectory() as tmp:
-        prepare_inputs(tmp, index)
-        await machine.aupload(tmp, remote)
-    for step in range(index + 2):
-        with span("demo.step", step=step):
-            await machine.arun(["sleep", "0.1"])
-            await machine.arun(f"cat {remote}/*.txt | wc -l")
-    await machine.arun(["rm", "-rf", remote])
+    remote = f"/tmp/agentbox-telemetry-demo-{uuid.uuid4().hex}"
+    with tempfile.TemporaryDirectory() as inputs, tempfile.TemporaryDirectory() as out:
+        prepare_inputs(inputs, index)
+        try:
+            await machine.aupload(inputs, remote)
+            for step in range(index + 2):
+                with span("demo.step", step=step):
+                    await machine.arun(["sleep", "0.1"])
+                    await machine.arun(f"cat {remote}/*.txt | wc -l")
+            downloaded = os.path.join(out, "downloaded")
+            await machine.adownload(remote, downloaded)
+            await asyncio.to_thread(verify_download, inputs, downloaded)
+        finally:
+            await machine.arun(["rm", "-rf", remote])
     if image is not None:
         async with Container(machine, image=image) as box:
             await box.arun(["true"])
@@ -184,6 +202,7 @@ def main() -> None:
         "agentbox.acquire_machine",
         "agentbox.machine.init",
         "agentbox.machine.upload",
+        "agentbox.machine.download",
         "agentbox.machine.run",
         "agentbox.release_machine",
     }
