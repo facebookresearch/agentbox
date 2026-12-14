@@ -22,11 +22,51 @@ import sys
 import tempfile
 
 from agentbox.env import (
+    discover_environment,
     ensure_short_tmpdir,
     restore_slurm_env,
     scrub_slurm_env,
     scrubbed_slurm_env,
 )
+
+
+def test_discovery_composes_providers_and_preserves_explicit_values():
+    original = {"SITE_ROOT": "/configured", "CACHE_DIR": ""}
+
+    def discover_site(environ):
+        return {"SITE_ROOT": "/default", "CACHE_DIR": f"{environ['SITE_ROOT']}/cache"}
+
+    def discover_tools(environ):
+        return {"CACHE_DIR": "/fallback", "TOOL_CACHE": f"{environ['CACHE_DIR']}/tools"}
+
+    environment = discover_environment(
+        (discover_site, discover_tools), environ=original
+    )
+
+    assert environment == {
+        "SITE_ROOT": "/configured",
+        "CACHE_DIR": "/configured/cache",
+        "TOOL_CACHE": "/configured/cache/tools",
+    }
+    assert original == {"SITE_ROOT": "/configured", "CACHE_DIR": ""}
+
+
+def test_discovery_uses_process_environment_only_when_requested(monkeypatch):
+    monkeypatch.setenv("AGENTBOX_DISCOVERY_TEST", "inherited")
+    before = dict(os.environ)
+
+    def discover(environ):
+        return {"AGENTBOX_DISCOVERY_TEST": "fallback", "NEW_SETTING": "discovered"}
+
+    inherited = discover_environment((discover,))
+    explicit = discover_environment((discover,), environ={})
+
+    assert inherited["AGENTBOX_DISCOVERY_TEST"] == "inherited"
+    assert explicit == {
+        "AGENTBOX_DISCOVERY_TEST": "fallback",
+        "NEW_SETTING": "discovered",
+    }
+    assert dict(os.environ) == before
 
 
 # ── Slurm tests ──────────────────────────────────────────────────────
