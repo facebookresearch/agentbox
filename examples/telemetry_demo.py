@@ -119,7 +119,8 @@ def job(machine: Machine, index: int, image: str | None) -> None:
             for step in range(index + 2):
                 with span("demo.step", step=step):
                     machine.run(["sleep", "0.1"])
-                    machine.run(f"cat {remote}/*.txt | wc -l")
+                    with span("demo.count_input_lines"):
+                        machine.run(f"cat {remote}/*.txt | wc -l")
             downloaded = os.path.join(out, "downloaded")
             machine.download(remote, downloaded)
             verify_download(inputs, downloaded)
@@ -140,7 +141,8 @@ async def ajob(machine: Machine, index: int, image: str | None) -> None:
             for step in range(index + 2):
                 with span("demo.step", step=step):
                     await machine.arun(["sleep", "0.1"])
-                    await machine.arun(f"cat {remote}/*.txt | wc -l")
+                    with span("demo.count_input_lines"):
+                        await machine.arun(f"cat {remote}/*.txt | wc -l")
             downloaded = os.path.join(out, "downloaded")
             await machine.adownload(remote, downloaded)
             await asyncio.to_thread(verify_download, inputs, downloaded)
@@ -199,6 +201,7 @@ def main() -> None:
         "demo.session",
         "demo.job",
         "demo.step",
+        "demo.count_input_lines",
         "agentbox.acquire_machine",
         "agentbox.machine.init",
         "agentbox.machine.upload",
