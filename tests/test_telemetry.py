@@ -706,6 +706,23 @@ class TestChromeTrace:
         ]
         assert processes == ["client", "resource manager", "worker local_3"]
 
+    def test_job_tracks_sort_by_number_not_start_time(self):
+        spans = [
+            _record("demo.session", 0, 10),
+            _record("demo.job", 1, 10, thread="job_10"),
+            _record("demo.job", 2, 10, thread="job_2"),
+            _record("demo.job", 3, 10, thread="job_1"),
+        ]
+        events = chrome_trace(spans)["traceEvents"]
+        assert [
+            e["args"]["name"]
+            for e in sorted(
+                (e for e in events if e["name"] == "thread_name"),
+                key=lambda e: e["tid"],
+            )
+        ] == ["MainThread", "job_1", "job_2", "job_10"]
+        assert [e["ts"] for e in events if e["name"] == "demo.job"] == [1, 2, 3]
+
     def test_export_writes_json(self, tmp_path):
         path = tmp_path / "trace.json"
         export_chrome_trace([_record("a", 5, 9)], path)

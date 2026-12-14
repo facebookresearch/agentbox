@@ -924,19 +924,33 @@ def chrome_trace(
                 "args": {"sort_index": pid},
             }
         )
-    tids: dict[tuple[str, str], int] = {}
+
+    # Assign synthetic thread IDs by name, not by which concurrent job started
+    # tracing first. Perfetto uses these IDs to order sibling thread tracks.
+    def track_key(track: tuple[str, str]) -> tuple[int, bool, list[str | int], str]:
+        process, name = track
+        return (
+            pids[process],
+            name != "MainThread",
+            [
+                int(part) if i % 2 else part
+                for i, part in enumerate(re.split(r"([0-9]+)", name))
+            ],
+            name,
+        )
+
+    tids = {track: n for n, track in enumerate(sorted(set(tracks), key=track_key), 1)}
+    for (process, name), tid in tids.items():
+        events.append(
+            {
+                "ph": "M",
+                "name": "thread_name",
+                "pid": pids[process],
+                "tid": tid,
+                "args": {"name": name},
+            }
+        )
     for s, track in zip(spans, tracks, strict=True):
-        if track not in tids:
-            tids[track] = len(tids) + 1
-            events.append(
-                {
-                    "ph": "M",
-                    "name": "thread_name",
-                    "pid": pids[s.process],
-                    "tid": tids[track],
-                    "args": {"name": track[1]},
-                }
-            )
         args = dict(s.attributes)
         if s.task is not None:
             args["task"] = s.task
