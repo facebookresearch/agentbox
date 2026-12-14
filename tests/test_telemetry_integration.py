@@ -100,6 +100,34 @@ def test_profile_collects_spans_from_every_process() -> None:
     assert outer.start_us <= run.start_us <= run.end_us <= outer.end_us
 
 
+def test_copy_spans_report_verified_bytes_and_transport(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("AGENTBOX_FILE_TRANSPORT", "ethernet")
+    source = tmp_path / "source"
+    source.write_bytes(b"test payload")
+    uploaded = tmp_path / "uploaded"
+    downloaded = tmp_path / "downloaded"
+
+    with profile() as prof:
+        with AgentBoxManager.create_local(num_workers=1) as manager:
+            with manager.acquire_machine() as machine:
+                assert machine.upload(str(source), str(uploaded)) is None
+                assert machine.download(str(uploaded), str(downloaded)) is None
+
+    assert downloaded.read_bytes() == source.read_bytes()
+    assert _one(prof.spans, "agentbox.machine.upload").attributes == {
+        "source": str(source),
+        "dest": str(uploaded),
+        "bytes_transferred": "12",
+        "transport": "ethernet",
+    }
+    assert _one(prof.spans, "agentbox.machine.download").attributes == {
+        "source": str(uploaded),
+        "dest": str(downloaded),
+        "bytes_transferred": "12",
+        "transport": "ethernet",
+    }
+
+
 def test_profile_drains_processes_that_outlive_it() -> None:
     """The manager and a leased machine are still running when it exits."""
     enable_telemetry()

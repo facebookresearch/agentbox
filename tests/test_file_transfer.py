@@ -901,12 +901,13 @@ class TestCopyFile:
         metadata = FileMetadata(size=10, mode=0o644, filename="f.bin")
         source_actor.get_metadata.choose.return_value.get.return_value = metadata
         source_actor.transfer_file_bytes_to.choose.return_value.get.side_effect = [
-            FileTransferDigests("aaa", "bbb"),
-            FileTransferDigests("aaa", "aaa"),
+            FileTransferDigests("aaa", "bbb", "rdma"),
+            FileTransferDigests("aaa", "aaa", "ethernet"),
         ]
 
-        _copy_file(source_pm, sink_pm, "/src/f", "/dst/f")
+        copied = _copy_file(source_pm, sink_pm, "/src/f", "/dst/f")
 
+        assert (copied.bytes_transferred, copied.transport) == (10, "ethernet")
         assert source_actor.transfer_file_bytes_to.choose.call_count == 2
 
 
@@ -928,7 +929,7 @@ class TestCopyDirectory:
         return source, sink, packer, unpacker
 
     def _copy(self, source, sink, packer, unpacker):
-        _copy_file(
+        return _copy_file(
             MagicMock(),
             MagicMock(),
             "/src/tree",
@@ -942,8 +943,9 @@ class TestCopyDirectory:
     def test_directory_travels_as_one_archive(self):
         source, sink, packer, unpacker = self._actors()
 
-        self._copy(source, sink, packer, unpacker)
+        copied = self._copy(source, sink, packer, unpacker)
 
+        assert (copied.bytes_transferred, copied.transport) == (512, "ethernet")
         packer.pack_directory.choose.assert_called_once_with("/src/tree")
         args = source.transfer_file_bytes_to.choose.call_args.args
         assert args[:4] == ("/tmp/agentbox-x.tar", sink, args[2], 512)

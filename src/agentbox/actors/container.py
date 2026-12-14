@@ -35,7 +35,7 @@ import uuid
 import warnings
 from typing import Literal, TYPE_CHECKING
 
-from agentbox.actors.machine import _download_attrs, _upload_attrs, Machine
+from agentbox.actors.machine import _record_copy_result, Machine
 from agentbox.actors.target import ExecutionTarget
 from agentbox.cgroups import (
     _CgroupHook,
@@ -50,7 +50,7 @@ from agentbox.cgroups import (
 from agentbox.env import discover_systemd_user_environment
 from agentbox.remote import tree_archive
 from agentbox.remote.file_transfer import FileCopyError
-from agentbox.telemetry import record_active, traced
+from agentbox.telemetry import record_active, span, traced
 from monarch.actor import Actor, endpoint, ProcMesh
 
 
@@ -1316,86 +1316,106 @@ class Container(ExecutionTarget):
                 f"container file copy failed: {_subprocess_output_text(result.stderr)}"
             )
 
-    @traced("agentbox.container.upload", _upload_attrs)
     def upload(self, local_path: str, remote_path: str) -> None:
-        staged, held = self._copy_paths(local_path)
-        try:
-            if not os.path.isdir(local_path):
-                self._machine.upload(local_path, held)
-                script = _PLACE
-            else:
-                with tempfile.TemporaryDirectory() as tmp:
-                    archive = os.path.join(tmp, "upload.tar")
-                    tree_archive.pack(local_path, archive)
-                    self._machine.upload(archive, held)
-                script = _UNPACK
-            self._check_copy(
-                self._machine.run(self._give(held, staged, script, remote_path))
-            )
-        except BaseException:
-            # A successful step consumed both copies; a failed one may not have.
+        with span(
+            "agentbox.container.upload", source=local_path, dest=remote_path
+        ) as s:
+            staged, held = self._copy_paths(local_path)
             try:
-                self._machine.run(["rm", "-rf", staged, held])
-            except Exception:
-                logger.warning("Could not remove failed upload %s", held, exc_info=True)
-            raise
+                if not os.path.isdir(local_path):
+                    copied = self._machine._upload(local_path, held)
+                    script = _PLACE
+                else:
+                    with tempfile.TemporaryDirectory() as tmp:
+                        archive = os.path.join(tmp, "upload.tar")
+                        tree_archive.pack(local_path, archive)
+                        copied = self._machine._upload(archive, held)
+                    script = _UNPACK
+                self._check_copy(
+                    self._machine.run(self._give(held, staged, script, remote_path))
+                )
+            except BaseException:
+                # A successful step consumed both copies; a failed one may not have.
+                try:
+                    self._machine.run(["rm", "-rf", staged, held])
+                except Exception:
+                    logger.warning(
+                        "Could not remove failed upload %s", held, exc_info=True
+                    )
+                raise
+            _record_copy_result(s, copied)
 
-    @traced("agentbox.container.download", _download_attrs)
     def download(self, remote_path: str, local_path: str) -> None:
-        staged, held = self._copy_paths(remote_path)
-        try:
-            result = self._machine.run(self._take(remote_path, staged, held))
-            if result.returncode != _STAGED_DIRECTORY:
-                self._check_copy(result)
-                self._machine.download(held, local_path)
-                return
-            with tempfile.TemporaryDirectory() as tmp:
-                archive = os.path.join(tmp, "download.tar")
-                self._machine.download(held, archive)
-                tree_archive.unpack(archive, local_path)
-        finally:
-            self._machine.run(["rm", "-rf", staged, held])
+        with span(
+            "agentbox.container.download", source=remote_path, dest=local_path
+        ) as s:
+            staged, held = self._copy_paths(remote_path)
+            try:
+                result = self._machine.run(self._take(remote_path, staged, held))
+                if result.returncode != _STAGED_DIRECTORY:
+                    self._check_copy(result)
+                    copied = self._machine._download(held, local_path)
+                else:
+                    with tempfile.TemporaryDirectory() as tmp:
+                        archive = os.path.join(tmp, "download.tar")
+                        copied = self._machine._download(held, archive)
+                        tree_archive.unpack(archive, local_path)
+            finally:
+                self._machine.run(["rm", "-rf", staged, held])
+            _record_copy_result(s, copied)
 
-    @traced("agentbox.container.upload", _upload_attrs)
     async def aupload(self, local_path: str, remote_path: str) -> None:
         """Async-native counterpart of :meth:`upload`."""
-        staged, held = self._copy_paths(local_path)
-        try:
-            if not os.path.isdir(local_path):
-                await self._machine.aupload(local_path, held)
-                script = _PLACE
-            else:
-                with tempfile.TemporaryDirectory() as tmp:
-                    archive = os.path.join(tmp, "upload.tar")
-                    await asyncio.to_thread(tree_archive.pack, local_path, archive)
-                    await self._machine.aupload(archive, held)
-                script = _UNPACK
-            self._check_copy(
-                await self._machine.arun(self._give(held, staged, script, remote_path))
-            )
-        except BaseException:
+        with span(
+            "agentbox.container.upload", source=local_path, dest=remote_path
+        ) as s:
+            staged, held = self._copy_paths(local_path)
             try:
-                await self._machine.arun(["rm", "-rf", staged, held])
-            except Exception:
-                logger.warning("Could not remove failed upload %s", held, exc_info=True)
-            raise
+                if not os.path.isdir(local_path):
+                    copied = await self._machine._aupload(local_path, held)
+                    script = _PLACE
+                else:
+                    with tempfile.TemporaryDirectory() as tmp:
+                        archive = os.path.join(tmp, "upload.tar")
+                        await asyncio.to_thread(tree_archive.pack, local_path, archive)
+                        copied = await self._machine._aupload(archive, held)
+                    script = _UNPACK
+                self._check_copy(
+                    await self._machine.arun(
+                        self._give(held, staged, script, remote_path)
+                    )
+                )
+            except BaseException:
+                try:
+                    await self._machine.arun(["rm", "-rf", staged, held])
+                except Exception:
+                    logger.warning(
+                        "Could not remove failed upload %s", held, exc_info=True
+                    )
+                raise
+            _record_copy_result(s, copied)
 
-    @traced("agentbox.container.download", _download_attrs)
     async def adownload(self, remote_path: str, local_path: str) -> None:
         """Async-native counterpart of :meth:`download`."""
-        staged, held = self._copy_paths(remote_path)
-        try:
-            result = await self._machine.arun(self._take(remote_path, staged, held))
-            if result.returncode != _STAGED_DIRECTORY:
-                self._check_copy(result)
-                await self._machine.adownload(held, local_path)
-                return
-            with tempfile.TemporaryDirectory() as tmp:
-                archive = os.path.join(tmp, "download.tar")
-                await self._machine.adownload(held, archive)
-                await asyncio.to_thread(tree_archive.unpack, archive, local_path)
-        finally:
-            await self._machine.arun(["rm", "-rf", staged, held])
+        with span(
+            "agentbox.container.download", source=remote_path, dest=local_path
+        ) as s:
+            staged, held = self._copy_paths(remote_path)
+            try:
+                result = await self._machine.arun(self._take(remote_path, staged, held))
+                if result.returncode != _STAGED_DIRECTORY:
+                    self._check_copy(result)
+                    copied = await self._machine._adownload(held, local_path)
+                else:
+                    with tempfile.TemporaryDirectory() as tmp:
+                        archive = os.path.join(tmp, "download.tar")
+                        copied = await self._machine._adownload(held, archive)
+                        await asyncio.to_thread(
+                            tree_archive.unpack, archive, local_path
+                        )
+            finally:
+                await self._machine.arun(["rm", "-rf", staged, held])
+            _record_copy_result(s, copied)
 
     def __enter__(self) -> Container:
         self.start()

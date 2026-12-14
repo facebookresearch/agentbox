@@ -47,11 +47,12 @@ from agentbox.actors.target import ExecutionTarget
 from agentbox.remote.file_transfer import (
     _acopy_file,
     _copy_file,
+    _CopyResult,
     FileCopyError,
     local_transfer_mesh,
     TransferEndpoints,
 )
-from agentbox.telemetry import _adrain, _drain, _track, _untrack, traced
+from agentbox.telemetry import _adrain, _drain, _track, _untrack, span, Span, traced
 from monarch.actor import Actor, endpoint, ProcMesh
 
 
@@ -81,17 +82,9 @@ def _check_task_pool_capacity(capacity: int) -> int:
     return capacity
 
 
-# Span attributes for the copy methods here and on Container.
-def _upload_attrs(
-    _self: object, local_path: str, remote_path: str
-) -> dict[str, object]:
-    return {"source": local_path, "dest": remote_path}
-
-
-def _download_attrs(
-    _self: object, remote_path: str, local_path: str
-) -> dict[str, object]:
-    return {"source": remote_path, "dest": local_path}
+def _record_copy_result(s: Span, result: _CopyResult) -> None:
+    s.set_attribute("bytes_transferred", result.bytes_transferred)
+    s.set_attribute("transport", result.transport)
 
 
 def _copy_to_attrs(
@@ -604,65 +597,89 @@ class Machine(ExecutionTarget):
             raise FileCopyError(f"Local file or directory not found: {local_path}")
         return local_path
 
-    @traced("agentbox.machine.upload", _upload_attrs)
     def upload(self, local_path: str, remote_path: str) -> None:
-        local_path = self._check_local_source(local_path)
-        local, remote = self._ensure_transfer()
-        _copy_file(
-            local.proc_mesh,
-            remote.proc_mesh,
-            local_path,
-            remote_path,
-            source_actor=local.source,
-            sink_actor=remote.sink,
-            source_archiver=local.archiver,
-            sink_archiver=remote.archiver,
-        )
+        self._upload(local_path, remote_path)
 
-    @traced("agentbox.machine.download", _download_attrs)
+    def _upload(self, local_path: str, remote_path: str) -> _CopyResult:
+        with span("agentbox.machine.upload", source=local_path, dest=remote_path) as s:
+            local_path = self._check_local_source(local_path)
+            local, remote = self._ensure_transfer()
+            result = _copy_file(
+                local.proc_mesh,
+                remote.proc_mesh,
+                local_path,
+                remote_path,
+                source_actor=local.source,
+                sink_actor=remote.sink,
+                source_archiver=local.archiver,
+                sink_archiver=remote.archiver,
+            )
+            _record_copy_result(s, result)
+            return result
+
     def download(self, remote_path: str, local_path: str) -> None:
-        local, remote = self._ensure_transfer()
-        _copy_file(
-            remote.proc_mesh,
-            local.proc_mesh,
-            remote_path,
-            os.path.abspath(local_path),
-            source_actor=remote.source,
-            sink_actor=local.sink,
-            source_archiver=remote.archiver,
-            sink_archiver=local.archiver,
-        )
+        self._download(remote_path, local_path)
 
-    @traced("agentbox.machine.upload", _upload_attrs)
+    def _download(self, remote_path: str, local_path: str) -> _CopyResult:
+        with span(
+            "agentbox.machine.download", source=remote_path, dest=local_path
+        ) as s:
+            local, remote = self._ensure_transfer()
+            result = _copy_file(
+                remote.proc_mesh,
+                local.proc_mesh,
+                remote_path,
+                os.path.abspath(local_path),
+                source_actor=remote.source,
+                sink_actor=local.sink,
+                source_archiver=remote.archiver,
+                sink_archiver=local.archiver,
+            )
+            _record_copy_result(s, result)
+            return result
+
     async def aupload(self, local_path: str, remote_path: str) -> None:
         """Async-native counterpart of :meth:`upload`."""
-        local_path = self._check_local_source(local_path)
-        local, remote = await self._aensure_transfer()
-        await _acopy_file(
-            local.proc_mesh,
-            remote.proc_mesh,
-            local_path,
-            remote_path,
-            source_actor=local.source,
-            sink_actor=remote.sink,
-            source_archiver=local.archiver,
-            sink_archiver=remote.archiver,
-        )
+        await self._aupload(local_path, remote_path)
 
-    @traced("agentbox.machine.download", _download_attrs)
+    async def _aupload(self, local_path: str, remote_path: str) -> _CopyResult:
+        with span("agentbox.machine.upload", source=local_path, dest=remote_path) as s:
+            local_path = self._check_local_source(local_path)
+            local, remote = await self._aensure_transfer()
+            result = await _acopy_file(
+                local.proc_mesh,
+                remote.proc_mesh,
+                local_path,
+                remote_path,
+                source_actor=local.source,
+                sink_actor=remote.sink,
+                source_archiver=local.archiver,
+                sink_archiver=remote.archiver,
+            )
+            _record_copy_result(s, result)
+            return result
+
     async def adownload(self, remote_path: str, local_path: str) -> None:
         """Async-native counterpart of :meth:`download`."""
-        local, remote = await self._aensure_transfer()
-        await _acopy_file(
-            remote.proc_mesh,
-            local.proc_mesh,
-            remote_path,
-            os.path.abspath(local_path),
-            source_actor=remote.source,
-            sink_actor=local.sink,
-            source_archiver=remote.archiver,
-            sink_archiver=local.archiver,
-        )
+        await self._adownload(remote_path, local_path)
+
+    async def _adownload(self, remote_path: str, local_path: str) -> _CopyResult:
+        with span(
+            "agentbox.machine.download", source=remote_path, dest=local_path
+        ) as s:
+            local, remote = await self._aensure_transfer()
+            result = await _acopy_file(
+                remote.proc_mesh,
+                local.proc_mesh,
+                remote_path,
+                os.path.abspath(local_path),
+                source_actor=remote.source,
+                sink_actor=local.sink,
+                source_archiver=remote.archiver,
+                sink_archiver=local.archiver,
+            )
+            _record_copy_result(s, result)
+            return result
 
     @traced("agentbox.machine.copy_to", _copy_to_attrs)
     def copy_to(self, destination: Machine, remote_path: str, dest_path: str) -> None:

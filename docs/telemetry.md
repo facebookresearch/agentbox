@@ -63,14 +63,21 @@ Choose "Open trace file", and pick the file.
 | `agentbox.connect` | client | `addresses`, `max_retries`, `attempts`; an `attempt_failed` event per retry |
 | `agentbox.machine.init` | worker | `hostname` |
 | `agentbox.machine.run` | client | `program` (the executable's base name, never its arguments), `returncode` |
-| `agentbox.machine.upload`, `.download`, `.copy_to` | client | `source`, `dest` |
+| `agentbox.machine.upload`, `.download` | client | `source`, `dest`, `bytes_transferred`, `transport` |
+| `agentbox.machine.copy_to` | client | `source`, `dest` |
 | `agentbox.container.start`, `.stop` | client | `image`, `instance` |
 | `agentbox.container.instance_start`, `.instance_stop` | worker | `image`, `instance` |
 | `agentbox.container.run` | client | `program`, `returncode` |
-| `agentbox.container.upload`, `.download` | client | `source`, `dest` |
+| `agentbox.container.upload`, `.download` | client | `source`, `dest`, `bytes_transferred`, `transport` |
 | `agentbox.pool.acquire`, `.release`, `.scale_by`, `.health_check` | resource manager | `requested`, `handle_id`, `delta` |
 | `agentbox.pool.wait` | client | `min_available` |
 | `agentbox.slurm.sbatch`, `.squeue`, `.scancel` | resource manager | `chunk_size`, `max_parallel`, `job_id`, `task_id` |
+
+Successful uploads and downloads record the verified payload size in
+`bytes_transferred`: the file size, or the tar archive size for a directory.
+`transport` is the path that completed the copy (`rdma` or `ethernet`, the
+Monarch message path). Neither field counts retries or protocol overhead.
+Failed operations omit both fields.
 
 A span that raises also gets an `error` attribute with the exception type.
 Add your own spans with `span("myapp.step", key=value)` or the
