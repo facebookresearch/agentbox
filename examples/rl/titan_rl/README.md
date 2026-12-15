@@ -74,8 +74,32 @@ AGENTBOX_SIF_DIR=$SIF_DIR python -m torchtitan.rl.actors.monarch.launcher.submit
     --module rl.titan_rl.recipes --config rl_grpo_qwen35_9b_terminal_bench_agentbox_colocated_slurm
 ```
 
-Both recipes are TitanRL's 9B TerminalBench recipe (16 GPUs) with AgentBox
-containers; their docstrings say how to size the pool for them.
+Both recipes are TitanRL's 9B TerminalBench recipe with AgentBox containers; their
+docstrings say how to size the pool for them. Mode A keeps the recipe's 16 GPUs; mode B
+resizes it to 6 hosts (24 GPUs), as below.
+
+### Sizing (mode B)
+
+The colocated recipe's defaults are tuned for throughput and utilization on GB300 nodes (4 GPUs, 144 CPUs and ~855 GiB of memory per host for the job), from multi-day 9B runs on them (about 100 steps each); other hardware needs its own sizing:
+
+| | Default | Measured in those runs |
+|---|---|---|
+| Hosts | 1 trainer (FSDP over 4 GPUs) + 5 generator (20 single-GPU generators) | trainer GPUs busy about half of each step; generators ~75% busy |
+| Batch | 32 prompts x 16 samples, up to 3 steps off-policy | ~13 minutes per step, ~72 rollouts per minute |
+| Containers | up to 208 per host, on all 6 hosts | busiest host ~230 GiB of 855 GiB memory, ~115 of 144 CPUs |
+| Validation | every 20 steps | each takes 2-4 hours beside training |
+
+- To fit fewer hosts, keep one trainer host and drop generator hosts, then lower the
+  batch and `max_containers_per_host` together: the active groups (prompts x
+  (off-policy steps + 1)) times the samples should stay around what the hosts' container
+  slots can run. CPU per host is the next limit above ~200 containers.
+- A bigger batch mostly buys rollouts per hour; per-rollout learning was about the same
+  or slightly lower, at the recipe's fixed learning rate.
+- In-training validation runs while the generators keep loading new weights, so its
+  rollouts mix a few policy versions, and one try per task is noisy (about +/-0.09 on
+  TerminalBench 2's tasks). For a clean number, evaluate a checkpoint separately:
+  resume it with as many training steps as it has, `validate_after_training=True` and
+  several samples per task.
 
 ### Cluster notes
 
