@@ -59,6 +59,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          # A pull request checks out its merge commit; its first parent is the base,
+          # which the container pool check below diffs against.
+          fetch-depth: 2
 
       - uses: actions/setup-python@v5
         with:
@@ -82,7 +86,20 @@ jobs:
         run: python ci/ci_private_network_smoketest.py
         timeout-minutes: 10
 
+      # Pull requests run the container pool's smoke test only when they change the
+      # pool (or this check); pushes to main always run it.
+      - name: Check for container pool changes
+        id: container-pool
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [[ "$EVENT" != "pull_request" ]] || git diff --name-only HEAD^1 HEAD |
+              grep -qE '^(src/agentbox/applications/container_pool/|ci/ci_container_pool_smoketest\.py$|\.github/workflows/ci\.yml$)'; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Container pool smoke test
+        if: steps.container-pool.outputs.changed == 'true'
         timeout-minutes: 15
         run: python ci/ci_container_pool_smoketest.py
 
