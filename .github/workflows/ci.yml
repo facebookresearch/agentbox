@@ -81,3 +81,20 @@ jobs:
       - name: Private network smoke test
         run: python ci/ci_private_network_smoketest.py
         timeout-minutes: 10
+
+  all-ci-pass:
+    if: always()
+    needs: [core, container-smoke]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check all CI checks passed
+        env:
+          CORE_RESULT: ${{ needs.core.result }}
+          CONTAINER_SMOKE_RESULT: ${{ needs.container-smoke.result }}
+        run: |
+          if [[ "$CORE_RESULT" != "success" ]] || \
+             [[ "$CONTAINER_SMOKE_RESULT" != "success" ]]; then
+            echo "One or more CI checks failed"
+            exit 1
+          fi
+          echo "All CI checks passed successfully"
