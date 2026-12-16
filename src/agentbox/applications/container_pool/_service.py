@@ -175,8 +175,9 @@ class ProvisionHooks:
         """Called after the container stopped or failed to start.
 
         Runs once for every successful :meth:`prepare`, except for containers
-        on a host whose worker died, and containers abandoned at a shutdown
-        past its budget (:meth:`teardown_host` must clean up what they leave).
+        that failed to stop (they may still run), containers on a host whose
+        worker died, and containers abandoned at a shutdown past its budget
+        (:meth:`teardown_host` must clean up what they leave).
         """
 
     async def teardown_host(self, machine: Machine) -> None:
@@ -466,22 +467,24 @@ class ContainerPool:
             lease.waiter.set_result(None)  # or now, if it waits for room
 
     async def _teardown(self, lease: _Lease) -> None:
-        """Kill the commands, stop the container, free the slot; never raises."""
+        """Kill the commands, stop the container, free the slot; never raises.
+
+        A container that fails to stop may still run: it keeps its slot, and
+        the cleanup hook doesn't run for it (it could remove what the container
+        still uses).
+        """
         lease.state = _State.STOPPING
         execs, lease.execs = lease.execs, {}
         for running in execs.values():
             running.drop()
         host = lease.host
+        stopped = True
         try:
             # Skip the RPCs to a dead host, or past the shutdown budget.
             if host is not None and not host.dead and not self._abandoned:
                 if lease.container is not None:
-                    await self._best_effort(
-                        f"stopping container {lease.lease_id}",
-                        lease.container.astop(),
-                        _STOP_TIMEOUT,
-                    )
-                if lease.plan is not None:
+                    stopped = await self._stop(lease, host)
+                if stopped and lease.plan is not None:
                     await self._best_effort(
                         "the cleanup hook",
                         host.hooks.cleanup(host.machine, lease.plan),
@@ -489,15 +492,42 @@ class ContainerPool:
                     )
         finally:
             self._leases.pop(lease.lease_id, None)
-            if host is not None:
+            if host is not None and stopped:
                 host.leases.discard(lease.lease_id)
             self._wake()
 
-    async def _check_host(self, host: _Host, error: Exception) -> None:
-        """After a start failed on *host*: leave the host out if its worker is gone.
+    async def _stop(self, lease: _Lease, host: _Host) -> bool:
+        """Stop the container, trying twice; return whether it stopped.
 
-        Otherwise the empty-looking host would draw every new container. A
-        start reaches the worker through the container's actor: unless the
+        After the second failure, check the host: its worker may be gone.
+        """
+        for attempt in (1, 2):
+            try:
+                await asyncio.wait_for(lease.container.astop(), _STOP_TIMEOUT)
+                return True
+            except Exception as error:
+                logger.warning(
+                    "stopping container %s failed (attempt %d of 2)",
+                    lease.lease_id,
+                    attempt,
+                    exc_info=True,
+                )
+                if attempt == 2:
+                    await self._check_host(host, error)
+        if not host.dead:
+            logger.warning(
+                "container %s may still run on host %s: its slot stays taken",
+                lease.lease_id,
+                host.key,
+            )
+        return False
+
+    async def _check_host(self, host: _Host, error: Exception) -> None:
+        """After a start or stop failed on *host*: leave the host out if its
+        worker is gone.
+
+        Otherwise the empty-looking host would draw every new container. Starts
+        and stops reach the worker through the container's actor: unless the
         worker answered (an ``ActorError``), ask its task pool, with no new
         containers going to the host meanwhile.
         """

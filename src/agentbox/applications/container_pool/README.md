@@ -158,6 +158,8 @@ Without hooks, the pool starts the spec as is.
   start or command there fails; it then gets no new containers and leaves
   the status, and its containers' calls fail with `ContainerUnavailableError`.
   TODO: detect dead hosts sooner and replace them.
+- A container that fails to stop (after a retry) may still run: it keeps its
+  slot until the service exits, and its cleanup hook doesn't run.
 - TODO: stop containers by age or idleness, or when their client died. In a
   rare race, a client's delete of a cancelled acquire (or command) reaches the
   service before the request itself, and the container stays until the

@@ -118,6 +118,7 @@ class FakeContainer:
         self.machine = machine
         self.labels = spec.labels
         self.stopped = 0
+        self.failed_stops = 0
         self.cancelled = 0
         self.error: BaseException | None = None
 
@@ -164,6 +165,11 @@ class FakeContainer:
         except asyncio.CancelledError:
             self.cancelled += 1
             raise
+        if self.machine.gone:
+            raise RuntimeError("SupervisionError: the process this actor ran on failed")
+        if self.failed_stops < int(self.labels.get("fail_stop", "0")):
+            self.failed_stops += 1
+            raise RuntimeError("Apptainer shutdown timed out")
         self.stopped += 1
 
 
@@ -399,6 +405,35 @@ async def test_lifecycle_and_commands() -> None:
     await until(lambda: service.status().in_use == 0)
     assert container.stopped == 1
     assert events(service, "h0") == ["prepare", "started", "cleanup"]
+
+
+async def test_a_container_that_fails_to_stop_keeps_its_slot() -> None:
+    service = await make_service(hosts=1, max_containers_per_host=1)
+    # A stop that fails once is retried, and then frees the slot.
+    await service.acquire("once", spec(labels={"fail_stop": "1"}), None)
+    container = container_of(service, "once")
+    service.release("once")
+    await until(lambda: service.status().in_use == 0)
+    assert container.stopped == 1
+    assert events(service, "h0") == ["prepare", "started", "cleanup"]
+    # One that fails twice may still run: it keeps its slot, and gets no cleanup.
+    await service.acquire("stuck", spec(labels={"fail_stop": "2"}), None)
+    container = container_of(service, "stuck")
+    service.release("stuck")
+    await until(lambda: "stuck" not in service._leases)
+    assert container.stopped == 0 and events(service, "h0")[-1] == "started"
+    with pytest.raises(ServiceFailure) as full:
+        await service.acquire("next", spec(), 0.1)
+    assert full.value.kind == "acquire_timeout"
+    status = service.status()
+    assert list(status.hosts) == ["h0"] and status.in_use == 1  # its worker is alive
+    # A failed stop also checks the host: one whose worker is gone is left out.
+    await service.add_host("h1", FakeMachine("h1"))  # type: ignore[arg-type]
+    await service.acquire("l", spec(), None)  # on h1, the host with room
+    service._hosts["h1"].machine.gone = True  # type: ignore[attr-defined]
+    service.release("l")
+    await until(lambda: "l" not in service._leases)
+    assert list(service.status().hosts) == ["h0"]
 
 
 async def test_shutdown_waits_for_a_start_being_undone() -> None:
