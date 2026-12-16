@@ -221,7 +221,8 @@ class StockContainerHooks(ProvisionHooks):
 
 
 async def _remove_tree(machine: Machine, path: str) -> None:
-    """Delete a directory on the host, including files of the container's subuids.
+    """Delete a directory on the host, including files of the container's subuids;
+    log a failure (what is left fills the host's disk).
 
     Files a container created as non-root users belong to the host user's
     subuid range, which plain ``rm`` can't remove; retry inside a user namespace
@@ -230,9 +231,12 @@ async def _remove_tree(machine: Machine, path: str) -> None:
     quoted = shlex.quote(path)
     script = (
         f"rm -rf {quoted} 2>/dev/null || "
-        f"unshare --map-root-user --map-auto rm -rf {quoted} 2>/dev/null || true"
+        f"unshare --map-root-user --map-auto rm -rf {quoted}"
     )
     try:
-        await machine.arun(["sh", "-c", script])
+        result = await machine.arun(["sh", "-c", script])
     except Exception:
         logger.warning("removing %s failed", path, exc_info=True)
+        return
+    if result.returncode != 0:
+        logger.warning("removing %s failed: %s", path, result.stderr.strip()[-500:])

@@ -43,6 +43,7 @@ class FakeMachine:
     def __init__(self, arch: str = "aarch64") -> None:
         self.arch = arch
         self.commands: list[list[str]] = []
+        self.rm_fails = False  # both of _remove_tree's attempts fail
 
     async def arun(self, cmd: list[str], **kwargs: Any) -> Result:
         self.commands.append(cmd)
@@ -50,6 +51,10 @@ class FakeMachine:
             return Result(stdout=f"{self.arch}\n")
         if cmd[:2] == ["mktemp", "-d"]:
             return Result(stdout=cmd[2].replace("XXXXXXXX", "a1b2c3d4") + "\n")
+        if self.rm_fails and "rm -rf" in cmd[-1]:
+            return Result(
+                returncode=1, stderr="rm: cannot remove 'x': Permission denied"
+            )
         return Result()
 
 
@@ -194,6 +199,19 @@ async def test_limits_cap_cpus_and_memory_when_asked(sifs: Path) -> None:
     assert options is not None and options.memory == "4608M"
     with pytest.raises(ValueError, match="memory_factor"):
         StockContainerHooks(sif_dir=str(sifs), memory_factor=0)
+
+
+async def test_failed_overlay_removal_is_logged(
+    sifs: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    hooks = StockContainerHooks(sif_dir=str(sifs), private_network=False)
+    machine = FakeMachine()
+    await hooks.setup_host(machine)  # type: ignore[arg-type]
+    plan = await hooks.prepare(machine, ContainerSpec(image=IMAGE))  # type: ignore[arg-type]
+    machine.rm_fails = True
+    await hooks.cleanup(machine, plan)  # type: ignore[arg-type]
+    assert f"removing {plan.state['overlay']} failed" in caplog.text
+    assert "Permission denied" in caplog.text
 
 
 def test_hooks_copy_per_host() -> None:
