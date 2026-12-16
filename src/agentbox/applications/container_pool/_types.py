@@ -82,7 +82,8 @@ class ContainerSpec:
         env: Environment variables of the container instance.
         cpus: CPUs the container needs; a hint for the provision hooks
             (without hooks it is ignored: no caps, no placement budgets).
-        memory_gb: Memory the container needs, likewise.
+        memory_gb: Memory the container needs in GiB (2^30 bytes, as Docker
+            and Verifiers count it), likewise.
         workdir: Default working directory for commands (it must exist in the
             container); the provision hooks may set it.
         labels: Free-form strings for the provision hooks.

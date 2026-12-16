@@ -36,7 +36,7 @@ from agentbox.applications.private_network import PrivateNetwork
 
 logger = logging.getLogger(__name__)
 
-# Memory (GB) for containers that declare none (what TerminalBench tasks declare).
+# Memory (GiB) for containers that declare none (what TerminalBench tasks declare).
 DEFAULT_MEMORY_GB = 2.0
 
 
@@ -63,7 +63,7 @@ class StockContainerHooks(ProvisionHooks):
       subtree delegated to it (on Slurm, some sites need a setting for that:
       the pool's ``--extra-srun-env``). The cap protects the host's other
       containers rather than enforcing the task's budget: an agent's harness and
-      its installs run in the container too, and spike by GBs.
+      its installs run in the container too, and spike by several GiB.
 
     Subclass it to change one piece, or subclass :class:`ProvisionHooks` for
     hooks of your own.
@@ -83,8 +83,8 @@ class StockContainerHooks(ProvisionHooks):
         limits: Cap each container's CPUs and memory (see above).
         memory_factor: Memory cap as a multiple of the declared memory
             (:data:`DEFAULT_MEMORY_GB` when the container declares none).
-        memory_headroom_gb: Memory added to the cap, for what runs next to the
-            task (the agent's harness, installs).
+        memory_headroom_gb: Memory (GiB) added to the cap, for what runs next
+            to the task (the agent's harness, installs).
     """
 
     def __init__(
@@ -128,6 +128,8 @@ class StockContainerHooks(ProvisionHooks):
         return Path(sif_dir) / arch / f"{readable}-{digest}.sif"
 
     async def setup_host(self, machine: Machine) -> None:
+        """Check that the service and the host see ``sif_dir``, start the
+        host's private network, and make its overlay directory."""
         self._arch = (await machine.arun(["uname", "-m"], check=True)).stdout.strip()
         if self.sif_dir:
             # The service looks SIFs up and the host starts them: both must see
@@ -161,6 +163,9 @@ class StockContainerHooks(ProvisionHooks):
             raise
 
     async def prepare(self, machine: Machine, spec: ContainerSpec) -> ContainerPlan:
+        """Plan *spec*'s container: its SIF and recorded workdir (or
+        ``docker://<image>``), an overlay directory, the private network's
+        options and proxy environment, and caps with ``limits=True``."""
         image, workdir = await asyncio.to_thread(self._resolve, spec.image)
         overlay = os.path.join(self._overlays, uuid.uuid4().hex[:12])
         options = ApptainerOptions(
@@ -192,7 +197,7 @@ class StockContainerHooks(ProvisionHooks):
             return {}
         declared = spec.memory_gb or DEFAULT_MEMORY_GB
         gb = declared * self.memory_factor + self.memory_headroom_gb
-        memory = f"{math.ceil(gb * 1024)}M"
+        memory = f"{math.ceil(gb * 1024)}M"  # Apptainer's M is MiB
         return {"cpus": spec.cpus, "memory": memory, "memory_swap": memory}
 
     def _resolve(self, image: str) -> tuple[str, str | None]:
@@ -209,11 +214,13 @@ class StockContainerHooks(ProvisionHooks):
     async def started(
         self, machine: Machine, container: Container, plan: ContainerPlan
     ) -> None:
+        """Attach the container to the host's private network."""
         plan.state["container"] = container
         if self._network is not None:
             await self._network.aattach(container)
 
     async def cleanup(self, machine: Machine, plan: ContainerPlan) -> None:
+        """Detach the container from the private network and remove its overlay."""
         container = plan.state.get("container")
         if self._network is not None and container is not None:
             try:
@@ -225,6 +232,7 @@ class StockContainerHooks(ProvisionHooks):
             await _remove_tree(machine, overlay)
 
     async def teardown_host(self, machine: Machine) -> None:
+        """Stop the host's private network and remove its overlay directory."""
         network, self._network = self._network, None
         if network is not None:
             await network.__aexit__(None, None, None)
