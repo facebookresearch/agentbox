@@ -637,7 +637,7 @@ class _ContainerActor(Actor):
             ) from None
         except _sp.CalledProcessError as e:
             elapsed = _time.monotonic() - started_at
-            logger.exception(
+            logger.error(  # noqa: TRY400 - CalledProcessError contains raw --env values.
                 "Container phase failed phase=boot instance=%s "
                 "elapsed_seconds=%.3f timeout_seconds=%s reason=exit_%d\n"
                 "stdout: %s\nstderr: %s",
@@ -675,7 +675,7 @@ class _ContainerActor(Actor):
             raise RuntimeError(
                 f"apptainer instance start failed (rc={e.returncode})\n"
                 f"stdout:\n{stdout_s}\nstderr:\n{stderr_s}{hint}"
-            ) from e
+            ) from None  # its cause's command line holds raw --env values
         finally:
             if not started and cgroup_hook is not None:
                 try:

@@ -40,7 +40,10 @@ import threading
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, Optional, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from monarch.actor import MeshFailure
 
 
 AGENTBOX_PREFIX = "agentbox_"
@@ -187,6 +190,17 @@ def strip_fault_scope(ident: str, scope: str | None) -> str:
 def is_internal_droppable(mesh_name: Optional[str]) -> bool:
     """True if *mesh_name* is a known-benign Monarch-internal mesh (e.g. ``logger-*``)."""
     return mesh_name is not None and mesh_name.startswith(INTERNAL_DROP_PREFIXES)
+
+
+def is_agentbox_failure(failure: MeshFailure) -> bool:
+    """Whether a Monarch failure concerns AgentBox rather than the application.
+
+    True for ``agentbox_`` meshes and the Monarch-internal meshes in
+    :data:`INTERNAL_DROP_PREFIXES`, which Monarch spawns alongside every proc
+    or host mesh (including the application's own).
+    """
+    name = failure.mesh_name
+    return parse_name(name) is not None or is_internal_droppable(name)
 
 
 @dataclass
