@@ -99,10 +99,14 @@ def sifs(tmp_path: Path) -> Path:
 
 def test_sif_path() -> None:
     sif = StockContainerHooks.sif_path("/s", "x86_64", "docker://" + IMAGE)
-    assert sif == Path("/s/x86_64/alexgshaw_fix-git_20251031.sif")
-    assert StockContainerHooks.sif_path("/s", "x86_64", "a/b:c") == Path(
-        "/s/x86_64/a_b_c.sif"
+    assert sif == Path("/s/x86_64/alexgshaw_fix-git_20251031-15072d7d.sif")
+    assert sif == StockContainerHooks.sif_path("/s", "x86_64", IMAGE)
+    # References that read the same get different files.
+    one, other = (
+        StockContainerHooks.sif_path("/s", "x86_64", image)
+        for image in ("team/tool:v1", "team_tool:v1")
     )
+    assert one.name.startswith("team_tool_v1-") and one != other
 
 
 async def test_container_setup_lifecycle(sifs: Path) -> None:

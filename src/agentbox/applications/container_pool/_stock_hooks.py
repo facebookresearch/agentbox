@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -114,12 +115,16 @@ class StockContainerHooks(ProvisionHooks):
         """Where the SIF of *image* for *arch* (``uname -m``) is looked up.
 
         ``<sif_dir>/<arch>/<image key>.sif``: the image key is the Docker
-        reference without ``docker://`` and with every character outside
-        ``A-Za-z0-9._-`` replaced by ``_`` (``alexgshaw/fix-git:20251031`` ->
-        ``alexgshaw_fix-git_20251031``).
+        reference without ``docker://``, with every character outside
+        ``A-Za-z0-9._-`` replaced by ``_``, then ``-`` and the first 8 hex
+        digits of the reference's SHA-256, so references that read the same
+        (``team/tool:v1``, ``team_tool:v1``) get different files
+        (``alexgshaw/fix-git:20251031`` -> ``alexgshaw_fix-git_20251031-15072d7d``).
         """
-        key = re.sub(r"[^A-Za-z0-9._-]", "_", image.removeprefix("docker://"))
-        return Path(sif_dir) / arch / f"{key}.sif"
+        reference = image.removeprefix("docker://")
+        readable = re.sub(r"[^A-Za-z0-9._-]", "_", reference)
+        digest = hashlib.sha256(reference.encode()).hexdigest()[:8]
+        return Path(sif_dir) / arch / f"{readable}-{digest}.sif"
 
     async def setup_host(self, machine: Machine) -> None:
         self._arch = (await machine.arun(["uname", "-m"], check=True)).stdout.strip()
