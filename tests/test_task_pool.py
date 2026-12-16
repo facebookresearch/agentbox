@@ -39,7 +39,7 @@ from agentbox.tasks.pool import (
     _TaskPoolActor,
     _TaskPoolClosed,
     _TaskPoolReady,
-    _TaskPoolUnavailable,
+    TaskPoolUnavailable,
 )
 from agentbox.tasks.registry import default_task_handlers, TaskHandlerRegistry
 from agentbox.tasks.scheduler import (
@@ -623,7 +623,7 @@ class TestTaskPoolClient:
         if abandoning:
             task_pool.close(drain=False)
             service.join()
-            with pytest.raises(_TaskPoolUnavailable, match="closed before"):
+            with pytest.raises(TaskPoolUnavailable, match="closed before"):
                 handle.result(timeout=0)
         else:
             task_pool._dispatch_event(
