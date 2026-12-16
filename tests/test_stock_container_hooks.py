@@ -44,6 +44,7 @@ class FakeMachine:
         self.arch = arch
         self.commands: list[list[str]] = []
         self.rm_fails = False  # both of _remove_tree's attempts fail
+        self.sees_sifs = True  # the shared SIF directory is mounted here
 
     async def arun(self, cmd: list[str], **kwargs: Any) -> Result:
         self.commands.append(cmd)
@@ -51,6 +52,8 @@ class FakeMachine:
             return Result(stdout=f"{self.arch}\n")
         if cmd[:2] == ["mktemp", "-d"]:
             return Result(stdout=cmd[2].replace("XXXXXXXX", "a1b2c3d4") + "\n")
+        if cmd[:2] == ["test", "-d"] and not self.sees_sifs:
+            return Result(returncode=1)
         if self.rm_fails and "rm -rf" in cmd[-1]:
             return Result(
                 returncode=1, stderr="rm: cannot remove 'x': Permission denied"
@@ -165,11 +168,10 @@ async def test_task_workdir_wins_and_missing_sif(sifs: Path) -> None:
     assert result.workdir == "/task" and result.options.network is None  # type: ignore[union-attr]
     with pytest.raises(FileNotFoundError, match="no prebuilt SIF"):
         await hooks.prepare(machine, ContainerSpec(image="other:1"))  # type: ignore[arg-type]
-    lenient = StockContainerHooks(
-        sif_dir=str(sifs), require_sif=False, private_network=False
-    )
-    await lenient.setup_host(machine)  # type: ignore[arg-type]
-    pulled = await lenient.prepare(machine, ContainerSpec(image="other:1"))  # type: ignore[arg-type]
+    # Without sif_dir, images are pulled on the host.
+    pulling = StockContainerHooks(private_network=False)
+    await pulling.setup_host(machine)  # type: ignore[arg-type]
+    pulled = await pulling.prepare(machine, ContainerSpec(image="other:1"))  # type: ignore[arg-type]
     assert pulled.image == "docker://other:1" and pulled.workdir == "/"
 
 
@@ -214,9 +216,19 @@ async def test_failed_overlay_removal_is_logged(
     assert "Permission denied" in caplog.text
 
 
+async def test_the_service_and_each_host_must_see_sif_dir(sifs: Path) -> None:
+    hooks = StockContainerHooks(sif_dir=str(sifs), private_network=False)
+    machine = FakeMachine()
+    machine.sees_sifs = False
+    with pytest.raises(FileNotFoundError, match="sif_dir must be shared"):
+        await hooks.setup_host(machine)  # type: ignore[arg-type]
+    # The service has no <sif_dir>/x86_64 either.
+    with pytest.raises(FileNotFoundError, match="service can't see"):
+        await hooks.setup_host(FakeMachine(arch="x86_64"))  # type: ignore[arg-type]
+
+
 def test_hooks_copy_per_host() -> None:
     hooks = StockContainerHooks(sif_dir="/s")
     clone = copy.deepcopy(hooks)
     assert clone.sif_dir == "/s" and clone is not hooks
-    with pytest.raises(ValueError):
-        StockContainerHooks()
+    assert StockContainerHooks().sif_dir is None  # pulls images

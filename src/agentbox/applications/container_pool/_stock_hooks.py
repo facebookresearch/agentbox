@@ -69,9 +69,11 @@ class StockContainerHooks(ProvisionHooks):
     hooks of your own.
 
     Args:
-        sif_dir: Root of the prebuilt SIFs; ``None`` pulls ``docker://<image>``
-            on the host.
-        require_sif: Fail instead of pulling when an image's SIF is missing.
+        sif_dir: Root of the prebuilt SIFs, a shared directory (e.g. on NFS)
+            at the same path on the pool's service, which looks SIFs up, and
+            on every host, which starts them; ``<sif_dir>/<arch>`` must exist
+            for each host's architecture, and a missing SIF fails the start.
+            ``None``: pull ``docker://<image>`` on the host instead.
         overlay_root: Node-local directory for per-container writable overlays;
             ``None``: a private directory under ``/tmp`` on each host
             (``mktemp -d``), so services of other users can share the host.
@@ -88,7 +90,6 @@ class StockContainerHooks(ProvisionHooks):
         self,
         *,
         sif_dir: str | None = None,
-        require_sif: bool = True,
         overlay_root: str | None = None,
         private_network: bool = True,
         fakeroot: bool = True,
@@ -96,15 +97,12 @@ class StockContainerHooks(ProvisionHooks):
         memory_factor: float = 1.5,
         memory_headroom_gb: float = 4.0,
     ) -> None:
-        if require_sif and not sif_dir:
-            raise ValueError("require_sif needs sif_dir")
         if memory_factor <= 0 or memory_headroom_gb < 0:
             raise ValueError("memory_factor must be > 0 and memory_headroom_gb >= 0")
         self.limits = limits
         self.memory_factor = memory_factor
         self.memory_headroom_gb = memory_headroom_gb
         self.sif_dir = sif_dir
-        self.require_sif = require_sif
         self.overlay_root = overlay_root
         self.private_network = private_network
         self.fakeroot = fakeroot
@@ -130,6 +128,17 @@ class StockContainerHooks(ProvisionHooks):
 
     async def setup_host(self, machine: Machine) -> None:
         self._arch = (await machine.arun(["uname", "-m"], check=True)).stdout.strip()
+        if self.sif_dir:
+            # The service looks SIFs up and the host starts them: both must see
+            # <sif_dir>/<arch>. A host that can't would fail every start there.
+            sifs = os.path.join(self.sif_dir, self._arch)
+            if not await asyncio.to_thread(os.path.isdir, sifs):
+                raise FileNotFoundError(f"the pool's service can't see {sifs}")
+            if (await machine.arun(["test", "-d", sifs])).returncode != 0:
+                raise FileNotFoundError(
+                    f"this host can't see {sifs}: sif_dir must be shared with "
+                    "the pool's service at the same path"
+                )
         if self.private_network:
             network = PrivateNetwork(machine)
             await network.__aenter__()
@@ -185,13 +194,11 @@ class StockContainerHooks(ProvisionHooks):
         """Return the image to start and the workdir recorded for it, if any."""
         if self.sif_dir:
             sif = self.sif_path(self.sif_dir, self._arch, image)
-            if sif.exists():
-                sidecar = sif.with_suffix(".json")
-                recorded = json.loads(sidecar.read_text()) if sidecar.exists() else {}
-                return str(sif), recorded.get("workdir")
-            if self.require_sif:
+            if not sif.exists():
                 raise FileNotFoundError(f"no prebuilt SIF for {image}: {sif}")
-            logger.warning("no prebuilt SIF at %s; pulling docker://", sif)
+            sidecar = sif.with_suffix(".json")
+            recorded = json.loads(sidecar.read_text()) if sidecar.exists() else {}
+            return str(sif), recorded.get("workdir")
         return f"docker://{image.removeprefix('docker://')}", None
 
     async def started(
