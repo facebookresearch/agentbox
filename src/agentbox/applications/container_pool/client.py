@@ -499,10 +499,13 @@ class ContainerPoolClient:
             logger.debug("releasing %s failed", ref.container_id, exc_info=True)
 
     async def arelease_all(self) -> None:
-        """Release every container this client acquired and hasn't released."""
-        refs, self._refs = list(self._refs.values()), {}
+        """Release every container this client acquired and hasn't released.
+
+        A container whose release fails stays listed, for the next call.
+        """
         results = await asyncio.gather(
-            *(self.arelease_container(ref) for ref in refs), return_exceptions=True
+            *(self.arelease_container(ref) for ref in list(self._refs.values())),
+            return_exceptions=True,
         )
         for result in results:
             if isinstance(result, BaseException):

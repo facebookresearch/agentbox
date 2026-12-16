@@ -716,6 +716,28 @@ async def test_http_sync_release_service_file_and_env(
         await asyncio.wait_for(ContainerPoolClient.afrom_env(wait=60), 5)
 
 
+async def test_http_release_all_keeps_what_it_failed_to_release(
+    served: tuple[ContainerPool, ContainerPoolClient], monkeypatch: Any
+) -> None:
+    service, client = served
+    kept, _ = [await client.aacquire_container(spec()) for _ in range(2)]
+    real_send = client._request
+    dropped: list[str] = []
+
+    async def lossy_send(method: str, url: str, **kwargs: Any) -> Any:
+        if method == "DELETE" and url.endswith(kept.container_id) and not dropped:
+            dropped.append(url)  # lost before it reached the service
+            raise client_module._Lost("connection reset")
+        return await real_send(method, url, **kwargs)
+
+    monkeypatch.setattr(client, "_request", lossy_send)
+    await client.arelease_all()
+    await until(lambda: list(service._leases) == [kept.container_id])
+    await client.arelease_all()  # retries it
+    await until(lambda: not service._leases)
+    assert dropped and not client._refs
+
+
 async def test_client_owns_its_pool(
     served: tuple[ContainerPool, ContainerPoolClient],
 ) -> None:
