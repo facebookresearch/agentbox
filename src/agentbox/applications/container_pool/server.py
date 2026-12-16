@@ -270,8 +270,9 @@ async def serve(
         host: Address to bind; all interfaces by default, and then the
             advertised URL uses this host's routable IPv4.
         port: Port to bind; 0 picks a free one.
-        idle_timeout: Exit after this many seconds without requests, counted
-            while the pool has a live worker; ``None``: never.
+        idle_timeout: Exit after this many seconds without requests or
+            container starts, counted while the pool has a live worker;
+            ``None``: never.
         startup_timeout: Exit if no request arrives within this many seconds;
             ``None``: never.
 

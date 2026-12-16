@@ -925,7 +925,7 @@ async def test_serve_exits_idle_or_without_workers(
     assert "every worker is gone" in caplog.text and manager.events[-1] == "shut down"
 
 
-async def test_serve_waits_for_its_first_worker_without_idling(
+async def test_serve_doesnt_idle_waiting_for_a_worker_or_during_a_start(
     tmp_path: Any, monkeypatch: Any
 ) -> None:
     monkeypatch.setattr(server_module, "_POLL_INTERVAL", 0.05)
@@ -935,9 +935,10 @@ async def test_serve_waits_for_its_first_worker_without_idling(
     )
     await until(lambda: os.path.exists(path))
     async with ContainerPoolClient.from_file(path) as client:
-        # Waits for the worker longer than the idle timeout; the clock restarts
-        # when the worker joins, so the start that follows isn't cut off.
-        ref = await client.aacquire_container(spec(labels={"start_delay": "0.2"}))
+        # Waits for the worker longer than the idle timeout (the clock restarts
+        # when the worker joins), then starts for longer than it (a start counts
+        # as activity), with no other requests meanwhile.
+        ref = await client.aacquire_container(spec(labels={"start_delay": "0.8"}))
         await client.arelease_container(ref)
     assert await asyncio.wait_for(serving_task, 10) == 0  # then idle
     assert manager.events[-1] == "shut down"

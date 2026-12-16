@@ -75,8 +75,8 @@ site's opt-in for cgroup delegation) go in `--extra-srun-env NAME=VALUE`
 The service writes the service file `{"url", "token", "pid", "started"}`
 (mode 0600) once it listens, and adds workers as they join. It shuts down
 (stopping every container, cancelling the workers, removing the service file)
-on `SIGTERM`, after `--idle-timeout` seconds without requests (while it has a
-worker), after `--startup-timeout` seconds if no client ever came, or if no
+on `SIGTERM`, after `--idle-timeout` seconds without requests or container
+starts (while it has a worker), after `--startup-timeout` seconds if no client ever came, or if no
 worker could be added (or every worker is gone). A `SIGTERM` shutdown takes
 under 30 s, Slurm's default kill wait. To get the signal before a job's time
 limit, use `sbatch --signal=B:TERM@60` and `exec` the service in the batch

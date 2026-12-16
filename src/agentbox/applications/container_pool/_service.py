@@ -269,7 +269,8 @@ class ContainerPool:
         self._shutdown_task: asyncio.Future[None] | None = None
         # Past the shutdown budget: skip RPCs and hook calls.
         self._abandoned = False
-        self._last_request: float | None = None
+        self._last_activity: float | None = None
+        self._starting = 0  # container starts holding a slot
 
     # Plumbing
 
@@ -305,13 +306,19 @@ class ContainerPool:
 
     def note_request(self) -> None:
         """Count a request (clients that run commands poll at least every minute)."""
-        self._last_request = time.monotonic()
+        self._last_activity = time.monotonic()
 
     def idle_seconds(self) -> float | None:
-        """Seconds since the last request started; None before the first request."""
-        if self._last_request is None:
+        """Seconds since the last request started or container start ended (0
+        while a container starts); None before the first request.
+
+        Acquires still waiting for room don't count.
+        """
+        if self._last_activity is None:
             return None
-        return time.monotonic() - self._last_request
+        if self._starting:
+            return 0.0
+        return time.monotonic() - self._last_activity
 
     # Hosts
 
@@ -415,6 +422,7 @@ class ContainerPool:
         started = False
         try:
             host = await self._wait_for_slot(lease, wait_timeout)
+            self._starting += 1
             lease.plan = plan = await asyncio.wait_for(
                 host.hooks.prepare(host.machine, spec), _HOOK_TIMEOUT
             )
@@ -445,6 +453,9 @@ class ContainerPool:
             message = f"{type(error).__name__}: {error}"[-2000:]
             raise ServiceFailure("start_failed", message) from None
         finally:
+            if host is not None:  # it held a slot: it was counted as starting
+                self._starting -= 1
+                self._last_activity = time.monotonic()
             if not started:
                 await self._teardown(lease)
         lease.state = _State.RUNNING
