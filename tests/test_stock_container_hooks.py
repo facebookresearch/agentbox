@@ -79,6 +79,8 @@ class FakeNetwork:
         self.closed = True
 
     def container_options(self, options: ApptainerOptions) -> ApptainerOptions:
+        if not (options.fakeroot or options.userns):  # as PrivateNetwork requires
+            raise ValueError("set fakeroot=True or userns=True")
         return dataclasses.replace(options, network="none")
 
     def container_env(self, env: dict[str, str]) -> dict[str, str]:
@@ -166,6 +168,7 @@ async def test_task_workdir_wins_and_missing_sif(sifs: Path) -> None:
         ContainerSpec(image=IMAGE, workdir="/task"),
     )
     assert result.workdir == "/task" and result.options.network is None  # type: ignore[union-attr]
+    assert not result.options.userns  # type: ignore[union-attr]
     with pytest.raises(FileNotFoundError, match="no prebuilt SIF"):
         await hooks.prepare(machine, ContainerSpec(image="other:1"))  # type: ignore[arg-type]
     # Without sif_dir, images are pulled on the host.
@@ -201,6 +204,17 @@ async def test_limits_cap_cpus_and_memory_when_asked(sifs: Path) -> None:
     assert options is not None and options.memory == "4608M"
     with pytest.raises(ValueError, match="memory_factor"):
         StockContainerHooks(sif_dir=str(sifs), memory_factor=0)
+
+
+async def test_private_network_without_fakeroot_uses_a_user_namespace(
+    sifs: Path,
+) -> None:
+    hooks = StockContainerHooks(sif_dir=str(sifs), fakeroot=False)
+    machine = FakeMachine()
+    await hooks.setup_host(machine)  # type: ignore[arg-type]
+    options = (await hooks.prepare(machine, ContainerSpec(image=IMAGE))).options  # type: ignore[arg-type]
+    assert options is not None and options.userns and not options.fakeroot
+    assert options.network == "none"
 
 
 async def test_failed_overlay_removal_is_logged(

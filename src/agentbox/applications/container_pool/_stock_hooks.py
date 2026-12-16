@@ -78,7 +78,8 @@ class StockContainerHooks(ProvisionHooks):
             ``None``: a private directory under ``/tmp`` on each host
             (``mktemp -d``), so services of other users can share the host.
         private_network: Give each container its own network namespace.
-        fakeroot: Run containers with ``--fakeroot``.
+        fakeroot: Run containers with ``--fakeroot``; without it, the private
+            network runs them with ``--userns``.
         limits: Cap each container's CPUs and memory (see above).
         memory_factor: Memory cap as a multiple of the declared memory
             (:data:`DEFAULT_MEMORY_GB` when the container declares none).
@@ -163,7 +164,11 @@ class StockContainerHooks(ProvisionHooks):
         image, workdir = await asyncio.to_thread(self._resolve, spec.image)
         overlay = os.path.join(self._overlays, uuid.uuid4().hex[:12])
         options = ApptainerOptions(
-            fakeroot=self.fakeroot, overlay=[overlay], **self._limits(spec)
+            fakeroot=self.fakeroot,
+            # The private network needs a user namespace: fakeroot's, or --userns.
+            userns=self._network is not None and not self.fakeroot,
+            overlay=[overlay],
+            **self._limits(spec),
         )
         env = dict(spec.env)
         if self._network is not None:
