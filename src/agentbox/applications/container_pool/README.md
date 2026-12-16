@@ -151,6 +151,28 @@ Apptainer options, overlays, cgroup caps, networking) is customized with
 `provision_hooks=`; see its docstring in [`_service.py`](_service.py).
 Without hooks, the pool starts the spec as is.
 
+`StockContainerHooks` ([`_stock_hooks.py`](_stock_hooks.py)) are ready-made hooks
+for agent containers: each container gets its image's prebuilt SIF for the
+host's architecture, a writable overlay, and a private network
+(`--provision-hooks agentbox.applications.container_pool:StockContainerHooks
+--provision-hooks-kwargs '{"sif_dir": "/shared/sif"}'`). `sif_dir` must be a
+shared directory (e.g. on NFS) at the same path on the service and every host,
+with a directory for each host's architecture. They look for SIFs at
+
+```
+<sif_dir>/<arch>/<image key>.sif     # <arch>: the hosts' `uname -m`
+<sif_dir>/<arch>/<image key>.json    # optional: {"workdir": "/app"}
+```
+
+where the image key is the Docker reference with every character outside
+`A-Za-z0-9._-` replaced by `_`, then `-` and the first 8 hex digits of the
+reference's SHA-256, so references that read the same get different files
+(`StockContainerHooks.sif_path` computes the path). The sidecar gives the
+working directory commands run in when the client doesn't give one (e.g. the
+Docker image's `WORKDIR`). A missing SIF fails the container's start; without
+`sif_dir`, the hooks pull `docker://<image>` on the hosts instead. Subclass them
+to change one piece.
+
 ## Limits and TODOs
 
 - Plain HTTP on the cluster network. The token grants full access to the
