@@ -22,11 +22,15 @@ containers' lifecycles: the service starts a container when asked and stops
 it when released, or when the service shuts down. Starts, stops and commands
 run in tasks the service owns, so they don't depend on any HTTP connection.
 
-A host whose worker died is left out once a container start or command there
-fails (``_check_host``). TODO: detect dead hosts sooner and replace them (with
-client-side retries); stop containers by age or idleness; per-host CPU/memory
-budgets (e.g. to leave a colocated program its memory); spread copies of a task
-across hosts.
+A failure reaches the client whose call hit it, and the service doesn't retry
+it elsewhere: a failed start fails its acquire (``ContainerStartError``; the
+client can acquire again), and calls to a container whose host's worker died
+fail with ``ContainerUnavailableError``. A host whose worker died is left out
+once a container start, stop or command there fails (``_check_host``).
+
+TODO: detect dead hosts sooner and replace them; stop containers by age or
+idleness; per-host CPU/memory budgets (e.g. to leave a colocated program its
+memory); spread copies of a task across hosts.
 """
 
 from __future__ import annotations

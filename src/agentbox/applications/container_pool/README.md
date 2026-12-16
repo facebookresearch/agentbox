@@ -44,7 +44,8 @@ _types.py: ContainerSpec, ContainerPoolStatus/HostStatus and the errors
 ```
 
 Clients speak only HTTP; only the service uses Monarch. A Python client still
-imports the `agentbox` package, which needs torchmonarch.
+imports the `agentbox` package, which needs torchmonarch (TODO: a client-only
+package).
 
 ## Run a pool
 

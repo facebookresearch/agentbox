@@ -323,12 +323,12 @@ async def serve(
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(stack.aclose(), 30)
 
-    async def release_leases() -> None:  # a coroutine: stage() may cancel it
+    async def release_leases() -> None:  # a coroutine: shutdown_stage() may cancel it
         await asyncio.gather(
             *(stack.aclose() for stack in leases), return_exceptions=True
         )
 
-    async def stage(
+    async def shutdown_stage(
         name: str, work: Awaitable[Any], budgets: tuple[float, float]
     ) -> None:
         """Run a shutdown stage within its budget; a signal cuts what is left of
@@ -379,12 +379,16 @@ async def serve(
             await asyncio.wait(tasks, timeout=1.0)
         try:
             if handle is not None:
-                await stage("containers", handle._pool.stop_containers(), _STOP_BUDGET)
-                await stage("hosts", handle._pool.teardown_hosts(), _TEARDOWN_BUDGET)
+                await shutdown_stage(
+                    "containers", handle._pool.stop_containers(), _STOP_BUDGET
+                )
+                await shutdown_stage(
+                    "hosts", handle._pool.teardown_hosts(), _TEARDOWN_BUDGET
+                )
                 await handle._runner.cleanup()
-            await stage("worker leases", release_leases(), _RELEASE_BUDGET)
+            await shutdown_stage("worker leases", release_leases(), _RELEASE_BUDGET)
             if manager is not None:
-                await stage("manager", manager.ashutdown(), _MANAGER_BUDGET)
+                await shutdown_stage("manager", manager.ashutdown(), _MANAGER_BUDGET)
         finally:
             for signum in (signal.SIGTERM, signal.SIGINT):  # signals hurry until here
                 loop.remove_signal_handler(signum)
