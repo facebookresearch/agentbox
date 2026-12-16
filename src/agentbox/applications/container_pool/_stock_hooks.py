@@ -72,7 +72,9 @@ class StockContainerHooks(ProvisionHooks):
         sif_dir: Root of the prebuilt SIFs; ``None`` pulls ``docker://<image>``
             on the host.
         require_sif: Fail instead of pulling when an image's SIF is missing.
-        overlay_root: Node-local directory for per-container writable overlays.
+        overlay_root: Node-local directory for per-container writable overlays;
+            ``None``: a private directory under ``/tmp`` on each host
+            (``mktemp -d``), so services of other users can share the host.
         private_network: Give each container its own network namespace.
         fakeroot: Run containers with ``--fakeroot``.
         limits: Cap each container's CPUs and memory (see above).
@@ -87,7 +89,7 @@ class StockContainerHooks(ProvisionHooks):
         *,
         sif_dir: str | None = None,
         require_sif: bool = True,
-        overlay_root: str = "/tmp/agentbox-overlays",
+        overlay_root: str | None = None,
         private_network: bool = True,
         fakeroot: bool = True,
         limits: bool = False,
@@ -133,9 +135,14 @@ class StockContainerHooks(ProvisionHooks):
             await network.__aenter__()
             self._network = network
         # One overlay directory per service and host, removed in teardown_host.
-        self._overlays = os.path.join(self.overlay_root, uuid.uuid4().hex[:12])
         try:
-            await machine.arun(["mkdir", "-p", self._overlays], check=True)
+            if self.overlay_root is None:
+                template = "/tmp/agentbox-overlays.XXXXXXXX"
+                made = await machine.arun(["mktemp", "-d", template], check=True)
+                self._overlays = made.stdout.strip()
+            else:
+                self._overlays = os.path.join(self.overlay_root, uuid.uuid4().hex[:12])
+                await machine.arun(["mkdir", "-p", self._overlays], check=True)
         except BaseException:
             # The pool doesn't tear down a host whose setup failed.
             if self._network is not None:

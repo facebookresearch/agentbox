@@ -48,6 +48,8 @@ class FakeMachine:
         self.commands.append(cmd)
         if cmd == ["uname", "-m"]:
             return Result(stdout=f"{self.arch}\n")
+        if cmd[:2] == ["mktemp", "-d"]:
+            return Result(stdout=cmd[2].replace("XXXXXXXX", "a1b2c3d4") + "\n")
         return Result()
 
 
@@ -126,6 +128,8 @@ async def test_container_setup_lifecycle(sifs: Path) -> None:
     assert options is not None and options.fakeroot and options.network == "none"
     overlay = result.state["overlay"]
     assert options.overlay == [overlay]
+    # Under a private directory of this service on the host (mktemp -d).
+    assert overlay.startswith("/tmp/agentbox-overlays.a1b2c3d4/")
     assert ["mkdir", "-p", overlay] in machine.commands
     assert result.env == {"HTTPS_PROXY": "http://127.0.0.1:3128"}
 
@@ -137,6 +141,12 @@ async def test_container_setup_lifecycle(sifs: Path) -> None:
     assert any("rm -rf" in cmd[-1] and overlay in cmd[-1] for cmd in machine.commands)
     await hooks.teardown_host(machine)  # type: ignore[arg-type]
     assert network.closed
+    assert "/tmp/agentbox-overlays.a1b2c3d4" in machine.commands[-1][-1]  # removed
+    # A given overlay root gets a directory per service and host under it.
+    rooted = StockContainerHooks(sif_dir=str(sifs), overlay_root="/scratch/ov")
+    await rooted.setup_host(machine)  # type: ignore[arg-type]
+    assert machine.commands[-1][:2] == ["mkdir", "-p"]
+    assert machine.commands[-1][2].startswith("/scratch/ov/")
 
 
 async def test_task_workdir_wins_and_missing_sif(sifs: Path) -> None:
