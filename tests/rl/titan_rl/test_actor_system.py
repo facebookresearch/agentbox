@@ -124,8 +124,9 @@ class FakeService:
         self.machines.append(machine)
         return f"h{len(self.machines)}"
 
-    async def ashutdown(self) -> None:
+    async def ashutdown(self, budget: float = 120.0) -> None:
         self.shut_down = True
+        self.budget = budget
         EVENTS.append("service shut down")
 
 
@@ -197,6 +198,8 @@ async def test_spawn_starts_the_service_and_hands_out_its_url(
     assert fakes["fault_hook"] is False  # the test system turns it off
     await system.stop_rollout_workers()
     assert fakes["service"].shut_down and shared.procs[0].stopped
+    # The pool gets most of the shutdown timeout, not its 120 s default.
+    assert fakes["service"].budget == actor_system_module._SERVICE_SHUTDOWN_BUDGET
     assert all(m.released for m in fakes["machines"])
     assert EVENTS == [
         "service shut down",

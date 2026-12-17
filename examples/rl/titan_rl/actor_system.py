@@ -59,6 +59,9 @@ logger = logging.getLogger(__name__)
 AGENTBOX_PROCS = "agentbox_procs_titanrl"
 
 _SERVICE_SHUTDOWN_TIMEOUT = 600.0
+# The pool's own budget for stopping containers and hosts, within the timeout
+# above; the rest is for closing its HTTP server.
+_SERVICE_SHUTDOWN_BUDGET = 540.0
 _MACHINE_TIMEOUT = 300.0
 _OPEN_FILE_LIMIT = 65536
 
@@ -238,14 +241,16 @@ class ColocatedActorSystem(MonarchActorSystem):
                 started = time.monotonic()
                 try:
                     await asyncio.wait_for(
-                        service.ashutdown(), _SERVICE_SHUTDOWN_TIMEOUT
+                        service.ashutdown(_SERVICE_SHUTDOWN_BUDGET),
+                        _SERVICE_SHUTDOWN_TIMEOUT,
                     )
                 except Exception:
                     logger.exception("shutting down the AgentBox container pool failed")
-                logger.info(
-                    "AgentBox container pool stopped in %.0f s",
-                    time.monotonic() - started,
-                )
+                else:
+                    logger.info(
+                        "AgentBox container pool stopped in %.0f s",
+                        time.monotonic() - started,
+                    )
         finally:  # even if cancelled: release the Machines, then stop the procs
             machines, self._machines = self._machines, []
             for machine in machines:
