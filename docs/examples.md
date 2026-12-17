@@ -30,3 +30,16 @@ passes `META_API_KEY` to the `muse exec` process inside the container.
 [`ci`](../ci) holds the container smoke tests that CI runs
 against a cached SIF; pass `--local` to run them against
 `docker://python:3.12-slim`.
+
+## RL containers
+
+[`examples/rl`](../examples/rl/README.md) has one example per RL framework and the
+setup they share. [`examples/rl/titan_rl`](../examples/rl/titan_rl/README.md) runs
+every rollout of [TitanRL](https://github.com/pytorch/torchtitan)'s TerminalBench
+recipe in a container leased from an AgentBox container pool, standalone or
+colocated on the RL job's hosts. It runs through TitanRL's launcher, not as a
+script: start at its README.
+
+| Example | Needs | Focus |
+| --- | --- | --- |
+| [`examples/rl/titan_rl`](../examples/rl/titan_rl/README.md) | Slurm, Apptainer with fakeroot, cgroup v2 delegation (for caps), TitanRL + Verifiers 0.5.0, 4-6 four-GPU nodes | Per-rollout containers with a private network |
