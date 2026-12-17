@@ -104,6 +104,9 @@ exec /shared/venv/bin/python -m agentbox.applications.container_pool serve \
 - The pool also stops after `--idle-timeout` seconds without requests: keep that above
   the RL job's longest phase without container calls. Run one pool per RL run; it's sized
   for one.
+- A run's containers are released when its rollout workers close. If the RL job dies
+  without closing (killed, a node lost), its containers keep their slots: restart the pool
+  before resubmitting.
 
 ```bash
 sbatch agentbox-pool.sbatch
@@ -176,6 +179,9 @@ pool's `--extra-srun-env NAME=VALUE` (standalone) or `AGENTBOX_LAUNCHER_ENV=NAME
 
 - The caps cover every process in a container, so at its memory cap the OOM killer can also
   pick the agent's harness or the container's own filesystem process, ending its rollout.
+- Caps limit each container, not their sum: 208 containers at a 2 GiB task's 7 GiB cap can
+  use more memory than a GB300 host has, before the trainer's share. The measured runs
+  peaked at ~230 of ~855 GiB on the busiest host; the pool has no per-host memory budget.
 - Caps cover CPU and memory, not the number of processes: a container that forks without
   bound can exhaust its host's process limit and take down the host's other containers and
   its AgentBox worker.
