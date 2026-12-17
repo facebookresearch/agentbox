@@ -28,12 +28,13 @@ the environment, taskset, harness and grading stay stock. Per rollout,
 2. runs the harness and grader commands in it, and
 3. releases it.
 
-The pool's URL and token come from the service file named by
-``$AGENTBOX_CONTAINER_POOL_FILE`` (or ``$AGENTBOX_CONTAINER_POOL_URL`` and
-``$AGENTBOX_CONTAINER_POOL_TOKEN``); they are never stored in the runtime
-config, which Verifiers copies into traces. Verifiers' in-container relay runs
-on these containers, started detached, and connects through the container's
-proxy; see ``_relay.py``.
+The pool's URL and token come from ``$AGENTBOX_CONTAINER_POOL_URL`` and
+``$AGENTBOX_CONTAINER_POOL_TOKEN``, or from the service file named by
+``$AGENTBOX_CONTAINER_POOL_FILE``, which the pool's service writes: on a
+filesystem both see (e.g. NFS) when they run on different machines. They are
+never stored in the runtime config, which Verifiers copies into traces.
+Verifiers' in-container relay runs on these containers, started detached, and
+connects through the container's proxy; see ``_relay.py``.
 
 Verifiers is not an AgentBox dependency; this module needs ``verifiers==0.5.0``
 installed.
@@ -86,6 +87,8 @@ class AgentBoxRuntimeConfig(CustomRuntimeConfig):
     """
 
     import_path: str = "agentbox.applications.verifiers_runtime.AgentBoxBackend"
+    """The dotted path Verifiers imports the backend from (a ``CustomRuntimeConfig``
+    field); keep the default."""
     image: str = ""
     """The task's image: a Docker reference, or anything the pool's hooks accept."""
     workdir: str | None = None
@@ -180,6 +183,7 @@ class AgentBoxBackend(RuntimeBackend):
 
     @property
     def ref(self) -> ContainerRef | None:
+        """The leased container, from :meth:`start` until :meth:`teardown`."""
         return self._ref
 
     def spec(self) -> ContainerSpec:
@@ -198,6 +202,8 @@ class AgentBoxBackend(RuntimeBackend):
         )
 
     async def start(self) -> None:
+        """Lease a container for the task, waiting up to ``acquire_timeout`` for a
+        host with room, and record its working directory and host in ``info``."""
         self._client = await get_client(self.config.service_wait)
         ref = await self._client.aacquire_container(
             self.spec(), wait_timeout=self.config.acquire_timeout
@@ -216,6 +222,8 @@ class AgentBoxBackend(RuntimeBackend):
     async def run(
         self, runtime: Runtime, argv: list[str], env: dict[str, str]
     ) -> ProgramResult:
+        """Run *argv* in the container's working directory with the runtime's
+        environment and *env*, and return its exit code and output."""
         result = await self._require_ref().arun(
             argv,
             cwd=self._workdir,
@@ -251,6 +259,7 @@ class AgentBoxBackend(RuntimeBackend):
             )
 
     async def exec(self, runtime: Runtime, argv: list[str], env: dict[str, str]):  # type: ignore[no-untyped-def]
+        """Not supported: the pool runs commands to completion."""
         raise NotImplementedError(
             "AgentBoxBackend has no streaming exec (run_background starts "
             "detached processes); Terminus and Harbor grading don't need it"
@@ -277,12 +286,15 @@ class AgentBoxBackend(RuntimeBackend):
             raise SandboxError(str(error)) from None
 
     async def write(self, runtime: Runtime, path: str, data: bytes) -> None:
+        """Write *data* to *path* in the container through the pool's file API,
+        creating parent directories."""
         try:
             await self._require_ref().awrite_bytes(path, data)
         except ContainerFileError as error:
             raise RuntimeError(str(error)) from None
 
     async def teardown(self) -> None:
+        """Release the container; the pool stops it."""
         # Keep the ref until it is released: if this is interrupted, Verifiers'
         # atexit backstop (cleanup) still releases it.
         if self._ref is not None and self._client is not None:
