@@ -32,7 +32,8 @@ The code starts at `recipes.py`, whose docstring lists the environment variables
   by all hosts: the venv, checkouts, model, SIFs, outputs and `$HOME` (Harbor keeps
   datasets in `~/.cache/harbor`) must be at the same paths on every node.
 - TitanRL's RL environment, model and datasets, set up as in TitanRL's
-  `torchtitan/rl/examples/verifiers/terminal_bench/README.md` (tested with
+  `torchtitan/rl/examples/verifiers/terminal_bench/README.md` (tested with TitanRL at
+  [`5c59764e1`](https://github.com/pytorch/torchtitan/commit/5c59764e1e41c9a8b61dc5fadfbce7ae4e8fb25d),
   `verifiers==0.5.0`, `harbor==0.24.0`, `torchmonarch==0.8.1`), plus this repo with its
   `container-pool` extra (`pip install -e ".[container-pool]"`). The model goes in
   `./assets/hf/Qwen3.5-9B`, relative to the directory you submit from; outputs land in
