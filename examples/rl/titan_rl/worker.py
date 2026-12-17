@@ -38,8 +38,10 @@ dependencies.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
+import time
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -57,6 +59,23 @@ from verifiers.v1.configs.interception import (
 
 
 logger = logging.getLogger(__name__)
+
+_HOST_POLL_INTERVAL = 10.0
+
+
+async def _await_hosts(client: Any, deadline: float) -> Any:
+    """The pool's status once it has a host; ``RuntimeError`` at *deadline*
+    (``time.monotonic()``). A standalone pool writes its service file before its
+    workers, separate Slurm jobs, join."""
+    while not (status := await client.astatus()).hosts:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise RuntimeError(
+                "the AgentBox container pool has no hosts yet; its workers may "
+                "still be queued (raise service_wait to wait longer)"
+            )
+        await asyncio.sleep(min(_HOST_POLL_INTERVAL, left))
+    return status
 
 
 def _current_worker_rank() -> int:
@@ -97,7 +116,8 @@ class AgentBoxVerifiersRolloutWorker(VerifiersRolloutWorker):
         """Service file a standalone container pool's ``serve`` writes."""
 
         service_wait: float = 1800.0
-        """Seconds to wait for the pool, e.g. while its workers start."""
+        """Seconds to wait for the pool and its first host, e.g. while its workers
+        start."""
 
         def to_dict(self) -> dict[str, Any]:
             data: dict[str, Any] = VerifiersRolloutWorker.Config.to_dict(self)
@@ -144,9 +164,10 @@ class AgentBoxVerifiersRolloutWorker(VerifiersRolloutWorker):
                 "or use ColocatedActorSystem"
             )
         # A client cached on this loop may be for another pool: build one from the above.
+        deadline = time.monotonic() + config.service_wait
         await verifiers_runtime.aclose_client()
         client = await verifiers_runtime.get_client(config.service_wait)
-        status = await client.astatus()
+        status = await _await_hosts(client, deadline)
         logger.info(
             "rollout worker %d: AgentBox container pool with %d hosts, %d slots",
             self._rank,
