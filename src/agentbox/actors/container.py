@@ -35,7 +35,7 @@ import uuid
 import warnings
 from typing import Literal, TYPE_CHECKING
 
-from agentbox.actors.machine import Machine
+from agentbox.actors.machine import _record_copy_result, Machine
 from agentbox.actors.target import ExecutionTarget
 from agentbox.cgroups import (
     _CgroupHook,
@@ -50,6 +50,7 @@ from agentbox.cgroups import (
 from agentbox.env import discover_systemd_user_environment
 from agentbox.remote import tree_archive
 from agentbox.remote.file_transfer import FileCopyError
+from agentbox.telemetry import record_active, span, traced
 from monarch.actor import Actor, endpoint, ProcMesh
 
 
@@ -62,6 +63,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _CGROUP_READ_ONLY_BIND = "/sys/fs/cgroup:/sys/fs/cgroup:ro"
+
+
+def _container_attrs(container: Container) -> dict[str, object]:
+    return {"image": container._image, "instance": container._instance_name}
+
 
 # Moves a staged upload ($1) to its destination ($2), creating parent dirs.
 _PLACE = 'mkdir -p "$(dirname "$2")" && mv -f "$1" "$2"'
@@ -506,6 +512,10 @@ class _ContainerActor(Actor):
     _instance_running: bool = False
 
     @endpoint
+    @traced(
+        "agentbox.container.instance_start",
+        lambda self, image, name, *args, **kwargs: {"image": image, "instance": name},
+    )
     def start_instance(
         self,
         image: str,
@@ -687,6 +697,10 @@ class _ContainerActor(Actor):
         return within_cgroup(cgroup_hook.path if cgroup_hook else None, launcher_prefix)
 
     @endpoint
+    @traced(
+        "agentbox.container.instance_stop",
+        lambda self, name, *args, **kwargs: {"instance": name},
+    )
     def stop_instance(
         self,
         name: str,
@@ -881,6 +895,8 @@ class Container(ExecutionTarget):
         cwd: Default working directory inside the container.
     """
 
+    _telemetry_name = "container"
+
     def __init__(
         self,
         machine: Machine,
@@ -977,6 +993,7 @@ class Container(ExecutionTarget):
             self._actor_mesh = self._machine.proc_mesh.spawn(name, _ContainerActor)
         return self._actor_mesh
 
+    @traced("agentbox.container.start", _container_attrs)
     def start(self) -> None:
         """Start the Apptainer instance on the remote node."""
 
@@ -1019,8 +1036,10 @@ class Container(ExecutionTarget):
         ).get()
         self._launcher_prefix = launcher_prefix if self._limit_args else []
         self._running = True
+        record_active("container", 1)
         self._register_with_machine()
 
+    @traced("agentbox.container.start", _container_attrs)
     async def astart(self) -> None:
         """Async-native counterpart of :meth:`start` (awaits the lifecycle RPCs)."""
 
@@ -1057,6 +1076,7 @@ class Container(ExecutionTarget):
         )
         self._launcher_prefix = launcher_prefix if self._limit_args else []
         self._running = True
+        record_active("container", 1)
         self._register_with_machine()
 
     def _register_with_machine(self) -> None:
@@ -1083,6 +1103,7 @@ class Container(ExecutionTarget):
         actor, self._actor_mesh = self._actor_mesh, None
         return actor
 
+    @traced("agentbox.container.stop", _container_attrs)
     def stop(self) -> None:
         """Stop the Apptainer instance and clean up the staging directories.
 
@@ -1110,6 +1131,7 @@ class Container(ExecutionTarget):
             ).get()
             self._running = False
             self._launcher_prefix = []
+            record_active("container", -1)
             self._unregister_from_machine()
 
         if self._staging_dir is not None:
@@ -1140,6 +1162,7 @@ class Container(ExecutionTarget):
         if first_error is not None:
             raise first_error
 
+    @traced("agentbox.container.stop", _container_attrs)
     async def astop(self) -> None:
         """Async-native counterpart of :meth:`stop` (awaits the cleanup RPCs)."""
         if self._actor_mesh is None and not self._needs_teardown():
@@ -1159,6 +1182,7 @@ class Container(ExecutionTarget):
             )
             self._running = False
             self._launcher_prefix = []
+            record_active("container", -1)
             self._unregister_from_machine()
 
         if self._staging_dir is not None:
@@ -1293,81 +1317,105 @@ class Container(ExecutionTarget):
             )
 
     def upload(self, local_path: str, remote_path: str) -> None:
-        staged, held = self._copy_paths(local_path)
-        try:
-            if not os.path.isdir(local_path):
-                self._machine.upload(local_path, held)
-                script = _PLACE
-            else:
-                with tempfile.TemporaryDirectory() as tmp:
-                    archive = os.path.join(tmp, "upload.tar")
-                    tree_archive.pack(local_path, archive)
-                    self._machine.upload(archive, held)
-                script = _UNPACK
-            self._check_copy(
-                self._machine.run(self._give(held, staged, script, remote_path))
-            )
-        except BaseException:
-            # A successful step consumed both copies; a failed one may not have.
+        with span(
+            "agentbox.container.upload", source=local_path, dest=remote_path
+        ) as s:
+            staged, held = self._copy_paths(local_path)
             try:
-                self._machine.run(["rm", "-rf", staged, held])
-            except Exception:
-                logger.warning("Could not remove failed upload %s", held, exc_info=True)
-            raise
+                if not os.path.isdir(local_path):
+                    copied = self._machine._upload(local_path, held)
+                    script = _PLACE
+                else:
+                    with tempfile.TemporaryDirectory() as tmp:
+                        archive = os.path.join(tmp, "upload.tar")
+                        tree_archive.pack(local_path, archive)
+                        copied = self._machine._upload(archive, held)
+                    script = _UNPACK
+                self._check_copy(
+                    self._machine.run(self._give(held, staged, script, remote_path))
+                )
+            except BaseException:
+                # A successful step consumed both copies; a failed one may not have.
+                try:
+                    self._machine.run(["rm", "-rf", staged, held])
+                except Exception:
+                    logger.warning(
+                        "Could not remove failed upload %s", held, exc_info=True
+                    )
+                raise
+            _record_copy_result(s, copied)
 
     def download(self, remote_path: str, local_path: str) -> None:
-        staged, held = self._copy_paths(remote_path)
-        try:
-            result = self._machine.run(self._take(remote_path, staged, held))
-            if result.returncode != _STAGED_DIRECTORY:
-                self._check_copy(result)
-                self._machine.download(held, local_path)
-                return
-            with tempfile.TemporaryDirectory() as tmp:
-                archive = os.path.join(tmp, "download.tar")
-                self._machine.download(held, archive)
-                tree_archive.unpack(archive, local_path)
-        finally:
-            self._machine.run(["rm", "-rf", staged, held])
+        with span(
+            "agentbox.container.download", source=remote_path, dest=local_path
+        ) as s:
+            staged, held = self._copy_paths(remote_path)
+            try:
+                result = self._machine.run(self._take(remote_path, staged, held))
+                if result.returncode != _STAGED_DIRECTORY:
+                    self._check_copy(result)
+                    copied = self._machine._download(held, local_path)
+                else:
+                    with tempfile.TemporaryDirectory() as tmp:
+                        archive = os.path.join(tmp, "download.tar")
+                        copied = self._machine._download(held, archive)
+                        tree_archive.unpack(archive, local_path)
+            finally:
+                self._machine.run(["rm", "-rf", staged, held])
+            _record_copy_result(s, copied)
 
     async def aupload(self, local_path: str, remote_path: str) -> None:
         """Async-native counterpart of :meth:`upload`."""
-        staged, held = self._copy_paths(local_path)
-        try:
-            if not os.path.isdir(local_path):
-                await self._machine.aupload(local_path, held)
-                script = _PLACE
-            else:
-                with tempfile.TemporaryDirectory() as tmp:
-                    archive = os.path.join(tmp, "upload.tar")
-                    await asyncio.to_thread(tree_archive.pack, local_path, archive)
-                    await self._machine.aupload(archive, held)
-                script = _UNPACK
-            self._check_copy(
-                await self._machine.arun(self._give(held, staged, script, remote_path))
-            )
-        except BaseException:
+        with span(
+            "agentbox.container.upload", source=local_path, dest=remote_path
+        ) as s:
+            staged, held = self._copy_paths(local_path)
             try:
-                await self._machine.arun(["rm", "-rf", staged, held])
-            except Exception:
-                logger.warning("Could not remove failed upload %s", held, exc_info=True)
-            raise
+                if not os.path.isdir(local_path):
+                    copied = await self._machine._aupload(local_path, held)
+                    script = _PLACE
+                else:
+                    with tempfile.TemporaryDirectory() as tmp:
+                        archive = os.path.join(tmp, "upload.tar")
+                        await asyncio.to_thread(tree_archive.pack, local_path, archive)
+                        copied = await self._machine._aupload(archive, held)
+                    script = _UNPACK
+                self._check_copy(
+                    await self._machine.arun(
+                        self._give(held, staged, script, remote_path)
+                    )
+                )
+            except BaseException:
+                try:
+                    await self._machine.arun(["rm", "-rf", staged, held])
+                except Exception:
+                    logger.warning(
+                        "Could not remove failed upload %s", held, exc_info=True
+                    )
+                raise
+            _record_copy_result(s, copied)
 
     async def adownload(self, remote_path: str, local_path: str) -> None:
         """Async-native counterpart of :meth:`download`."""
-        staged, held = self._copy_paths(remote_path)
-        try:
-            result = await self._machine.arun(self._take(remote_path, staged, held))
-            if result.returncode != _STAGED_DIRECTORY:
-                self._check_copy(result)
-                await self._machine.adownload(held, local_path)
-                return
-            with tempfile.TemporaryDirectory() as tmp:
-                archive = os.path.join(tmp, "download.tar")
-                await self._machine.adownload(held, archive)
-                await asyncio.to_thread(tree_archive.unpack, archive, local_path)
-        finally:
-            await self._machine.arun(["rm", "-rf", staged, held])
+        with span(
+            "agentbox.container.download", source=remote_path, dest=local_path
+        ) as s:
+            staged, held = self._copy_paths(remote_path)
+            try:
+                result = await self._machine.arun(self._take(remote_path, staged, held))
+                if result.returncode != _STAGED_DIRECTORY:
+                    self._check_copy(result)
+                    copied = await self._machine._adownload(held, local_path)
+                else:
+                    with tempfile.TemporaryDirectory() as tmp:
+                        archive = os.path.join(tmp, "download.tar")
+                        copied = await self._machine._adownload(held, archive)
+                        await asyncio.to_thread(
+                            tree_archive.unpack, archive, local_path
+                        )
+            finally:
+                await self._machine.arun(["rm", "-rf", staged, held])
+            _record_copy_result(s, copied)
 
     def __enter__(self) -> Container:
         self.start()

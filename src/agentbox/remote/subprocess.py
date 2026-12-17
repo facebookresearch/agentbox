@@ -391,6 +391,21 @@ async def _arun_command_impl(  # noqa: C901
     }
 
 
+async def _arun_command_with_metrics(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    """Run :func:`_arun_command_impl` and record its command metrics."""
+    from agentbox.telemetry import record_command_metrics
+
+    start = time.monotonic()
+    result = await _arun_command_impl(*args, **kwargs)
+    record_command_metrics(
+        time.monotonic() - start,
+        return_code=result.get("returncode"),
+        mode="subprocess",
+        timed_out=result.get("timeout_expired", False),
+    )
+    return result
+
+
 class _SubprocessActor(Actor):
     """Runs subprocess commands on a remote Monarch process."""
 
@@ -413,7 +428,7 @@ class _SubprocessActor(Actor):
     ) -> dict[str, Any]:
         # Async so stopping the actor cancels the command, which kills it; a
         # blocking endpoint could not be stopped and orphaned the process.
-        return await _arun_command_impl(
+        return await _arun_command_with_metrics(
             args,
             shell,
             cwd,
@@ -467,7 +482,7 @@ class _SubprocessTask(Task[dict[str, Any]]):
         )
 
 
-default_task_handlers.register(_SubprocessTask.kind, _arun_command_impl)
+default_task_handlers.register(_SubprocessTask.kind, _arun_command_with_metrics)
 
 
 # Register so cloudpickle serializes the actor class by value to remote workers.
@@ -709,7 +724,14 @@ async def _arun_streaming_impl(  # noqa: C901
     """
     import time as _time
 
+    from agentbox.telemetry import record_command_metrics
+
     _t0 = _time.monotonic()
+
+    def record_metrics(returncode: int) -> None:
+        record_command_metrics(
+            _time.monotonic() - _t0, return_code=returncode, mode="streaming"
+        )
 
     cmd_args: str | list[str]
     if isinstance(args, str) and not shell:
@@ -756,6 +778,7 @@ async def _arun_streaming_impl(  # noqa: C901
         logger.exception("Streaming subprocess setup failed: %s", exc)
         output_port.send(StreamError(error=str(exc)))
         output_port.send(StreamExit(returncode=-1))
+        record_metrics(-1)
         return
 
     def _send_process_signal(signal_num: int) -> None:
@@ -918,24 +941,21 @@ async def _arun_streaming_impl(  # noqa: C901
         cleanup_complete = True
         logger.info("Subprocess exited, returncode=%s, pid=%s", returncode, proc.pid)
         output_port.send(StreamExit(returncode=returncode))
+        record_metrics(returncode)
     finally:
         for task in (stdin_task, control_task):
             if task is not None:
                 task.cancel()
         if not cleanup_complete:
             _force_cleanup()
+            killed_returncode = (
+                proc.returncode if proc.returncode is not None else -_signal.SIGKILL
+            )
+            record_metrics(killed_returncode)
             # Tell the client the process is gone (e.g. its actor is being
             # stopped on lease release); otherwise its handle never exits.
             try:
-                output_port.send(
-                    StreamExit(
-                        returncode=(
-                            proc.returncode
-                            if proc.returncode is not None
-                            else -_signal.SIGKILL
-                        )
-                    )
-                )
+                output_port.send(StreamExit(returncode=killed_returncode))
             except Exception:
                 logger.debug("Error reporting cancelled subprocess exit", exc_info=True)
 

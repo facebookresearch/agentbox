@@ -32,6 +32,7 @@ from typing import Protocol, runtime_checkable, TYPE_CHECKING
 
 from agentbox.actors.mesh_schema import make_name
 from agentbox.actors.resource_managers import ResourceHandle
+from agentbox.telemetry import span
 from monarch._src.actor.bootstrap import attach_to_workers
 from monarch.actor import ProcMesh
 
@@ -140,43 +141,51 @@ class DefaultConnector:
         addrs = handle.addresses or handle.hostnames
         last_error: Exception | None = None
 
-        for attempt in range(1, self._max_retries + 1):
-            host_mesh = None
-            try:
-                logger.debug(
-                    "Connection attempt %d/%d to %s",
-                    attempt,
-                    self._max_retries,
-                    addrs,
-                )
-                host_mesh = attach_to_workers(
-                    name=self._mesh_name,
-                    ca="trust_all_connections",
-                    workers=addrs,
-                )
-                proc_mesh = host_mesh.spawn_procs()
-                logger.info("Connected to workers at %s", addrs)
-                return ConnectResult(proc_mesh=proc_mesh, host_mesh=host_mesh)
-            except Exception as e:
-                last_error = e
-                # Record each failed attempt as a span event so retries are visible.
-                # Tear down a host mesh that attached but failed at spawn_procs,
-                # so a partial connection isn't leaked across retries / on failure.
-                _stop_host_mesh_quietly(host_mesh)
-                if attempt < self._max_retries:
-                    logger.warning(
-                        "Connection attempt %d/%d failed (%s), retrying in %.0fs...",
+        with span(
+            "agentbox.connect",
+            addresses=",".join(addrs),
+            max_retries=self._max_retries,
+        ) as s:
+            for attempt in range(1, self._max_retries + 1):
+                host_mesh = None
+                try:
+                    logger.debug(
+                        "Connection attempt %d/%d to %s",
                         attempt,
                         self._max_retries,
-                        e,
-                        self._retry_delay,
+                        addrs,
                     )
-                    time.sleep(self._retry_delay)
+                    host_mesh = attach_to_workers(
+                        name=self._mesh_name,
+                        ca="trust_all_connections",
+                        workers=addrs,
+                    )
+                    proc_mesh = host_mesh.spawn_procs()
+                    logger.info("Connected to workers at %s", addrs)
+                    s.set_attribute("attempts", attempt)
+                    return ConnectResult(proc_mesh=proc_mesh, host_mesh=host_mesh)
+                except Exception as e:
+                    last_error = e
+                    # Record each failed attempt as a span event so retries are visible.
+                    s.add_event("attempt_failed", {"attempt": attempt, "error": e})
+                    # Tear down a host mesh that attached but failed at spawn_procs,
+                    # so a partial connection isn't leaked across retries / on failure.
+                    _stop_host_mesh_quietly(host_mesh)
+                    if attempt < self._max_retries:
+                        logger.warning(
+                            "Connection attempt %d/%d failed (%s), retrying in %.0fs...",
+                            attempt,
+                            self._max_retries,
+                            e,
+                            self._retry_delay,
+                        )
+                        time.sleep(self._retry_delay)
 
-        assert last_error is not None
-        raise WorkerConnectionError(
-            addrs, self._max_retries, last_error
-        ) from last_error
+            s.set_attribute("attempts", self._max_retries)
+            assert last_error is not None
+            raise WorkerConnectionError(
+                addrs, self._max_retries, last_error
+            ) from last_error
 
 
 def connect(handle: ResourceHandle, *, mesh_name: str | None = None) -> ConnectResult:

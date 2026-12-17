@@ -34,7 +34,7 @@ from agentbox.actors.container import (
 )
 from agentbox.actors.machine import Machine
 from agentbox.remote import tree_archive
-from agentbox.remote.file_transfer import FileCopyError
+from agentbox.remote.file_transfer import _CopyResult, FileCopyError
 from agentbox.remote.subprocess import CompletedProcess, PIPE
 
 
@@ -209,6 +209,8 @@ class TestContainerFileStaging:
         # One mock records Machine copies and runs, to check their order.
         machine = MagicMock()
         machine.run.return_value = _result(returncode, stdout)
+        machine._upload.return_value = _CopyResult(1, "ethernet")
+        machine._download.return_value = _CopyResult(1, "ethernet")
         container = _container(machine)
         container._staging_dir, container._host_dir = "/staging", "/host"
         return container, machine
@@ -228,11 +230,11 @@ class TestContainerFileStaging:
 
         container.upload("/local/cfg.json", "/work/cfg.json")
 
-        held = machine.upload.call_args.args[1]
+        held = machine._upload.call_args.args[1]
         assert held.startswith("/host/") and held.endswith("-cfg.json")
         staged = "/staging/" + os.path.basename(held)
         assert machine.mock_calls == [
-            call.upload("/local/cfg.json", held),
+            call._upload("/local/cfg.json", held),
             call.run(self._give_argv(held, staged, _PLACE, "/work/cfg.json")),
         ]
 
@@ -242,7 +244,7 @@ class TestContainerFileStaging:
         container.upload("/a/cfg.json", "/x/cfg.json")
         container.upload("/b/cfg.json", "/y/cfg.json")
 
-        first, second = (c.args[1] for c in machine.upload.call_args_list)
+        first, second = (c.args[1] for c in machine._upload.call_args_list)
         assert first != second
 
     def test_upload_failed_place_raises(self):
@@ -255,18 +257,18 @@ class TestContainerFileStaging:
     def test_failed_upload_removes_both_copies(self, failure):
         container, machine = self._staged(returncode=1)
         if failure == "transfer":
-            machine.upload.side_effect = RuntimeError("transfer failed")
+            machine._upload.side_effect = RuntimeError("transfer failed")
 
         with pytest.raises((FileCopyError, RuntimeError)):
             container.upload("/local/cfg.json", "/work/cfg.json")
 
-        held = machine.upload.call_args.args[1]
+        held = machine._upload.call_args.args[1]
         staged = "/staging/" + os.path.basename(held)
         assert machine.run.call_args == call(["rm", "-rf", staged, held])
 
     async def test_failed_async_upload_removes_both_copies(self):
         machine = MagicMock()
-        machine.aupload = AsyncMock()
+        machine._aupload = AsyncMock(return_value=_CopyResult(1, "ethernet"))
         machine.arun = AsyncMock(return_value=_result(1))
         container = _container(machine)
         container._staging_dir, container._host_dir = "/staging", "/host"
@@ -274,7 +276,7 @@ class TestContainerFileStaging:
         with pytest.raises(FileCopyError):
             await container.aupload("/local/cfg.json", "/work/cfg.json")
 
-        held = machine.aupload.await_args.args[1]
+        held = machine._aupload.await_args.args[1]
         staged = "/staging/" + os.path.basename(held)
         assert machine.arun.await_args == call(["rm", "-rf", staged, held])
 
@@ -289,19 +291,19 @@ class TestContainerFileStaging:
 
         container.download("/work/out.txt", "/local/out.txt")
 
-        held = machine.download.call_args.args[0]
+        held = machine._download.call_args.args[0]
         assert held.startswith("/host/") and held.endswith("-out.txt")
         staged = "/staging/" + os.path.basename(held)
         assert machine.mock_calls == [
             call.run(self._take_argv(staged, held, "/work/out.txt")),
-            call.download(held, "/local/out.txt"),
+            call._download(held, "/local/out.txt"),
             call.run(["rm", "-rf", staged, held]),
         ]
 
     @pytest.mark.parametrize("failure", ["take", "transfer"])
     def test_download_cleans_up_on_failure(self, failure):
         container, machine = self._staged(returncode=1 if failure == "take" else 0)
-        machine.download.side_effect = RuntimeError("transfer failed")
+        machine._download.side_effect = RuntimeError("transfer failed")
 
         with pytest.raises((FileCopyError, RuntimeError)):
             container.download("/work/out.txt", "/local/out.txt")
@@ -309,12 +311,12 @@ class TestContainerFileStaging:
         staged, held = machine.run.call_args_list[0].args[0][4:6]
         assert machine.run.call_args_list[-1] == call(["rm", "-rf", staged, held])
         if failure == "take":
-            machine.download.assert_not_called()
+            machine._download.assert_not_called()
 
     async def test_async_upload_and_download_follow_same_sequence(self):
         machine = MagicMock()
-        machine.aupload = AsyncMock()
-        machine.adownload = AsyncMock()
+        machine._aupload = AsyncMock(return_value=_CopyResult(1, "ethernet"))
+        machine._adownload = AsyncMock(return_value=_CopyResult(1, "ethernet"))
         machine.arun = AsyncMock(return_value=_result())
         container = _container(machine)
         container._staging_dir, container._host_dir = "/staging", "/host"
@@ -322,8 +324,8 @@ class TestContainerFileStaging:
         await container.aupload("/local/in.txt", "/work/in.txt")
         await container.adownload("/work/out.txt", "/local/out.txt")
 
-        up_held = machine.aupload.await_args.args[1]
-        down_held = machine.adownload.await_args.args[0]
+        up_held = machine._aupload.await_args.args[1]
+        down_held = machine._adownload.await_args.args[0]
         up_staged = "/staging/" + os.path.basename(up_held)
         down_staged = "/staging/" + os.path.basename(down_held)
         assert machine.arun.await_args_list == [
@@ -331,7 +333,7 @@ class TestContainerFileStaging:
             call(self._take_argv(down_staged, down_held, "/work/out.txt")),
             call(["rm", "-rf", down_staged, down_held]),
         ]
-        machine.adownload.assert_awaited_once_with(down_held, "/local/out.txt")
+        machine._adownload.assert_awaited_once_with(down_held, "/local/out.txt")
 
     def test_upload_directory_packs_locally_and_unpacks_in_container(self, tmp_path):
         container, machine = self._staged()
@@ -342,12 +344,13 @@ class TestContainerFileStaging:
         def record(src, dst):
             with tarfile.open(src) as tar:
                 uploaded["names"] = sorted(tar.getnames())
+            return _CopyResult(os.path.getsize(src), "ethernet")
 
-        machine.upload.side_effect = record
+        machine._upload.side_effect = record
 
         container.upload(str(tmp_path / "tree"), "/work/tree")
 
-        held = machine.upload.call_args.args[1]
+        held = machine._upload.call_args.args[1]
         staged = "/staging/" + os.path.basename(held)
         assert uploaded["names"] == [".", "sub", "sub/f"]
         machine.run.assert_called_once_with(
@@ -363,19 +366,22 @@ class TestContainerFileStaging:
         (tmp_path / "remote").mkdir()
         (tmp_path / "remote" / "f").write_text("from container")
         tree_archive.pack(str(tmp_path / "remote"), str(tmp_path / "remote.tar"))
-        machine.download.side_effect = lambda src, dst: shutil.copy(
-            tmp_path / "remote.tar", dst
-        )
+
+        def fake_download(src, dst):
+            shutil.copy(tmp_path / "remote.tar", dst)
+            return _CopyResult(os.path.getsize(dst), "ethernet")
+
+        machine._download.side_effect = fake_download
 
         container.download("/work/tree", str(tmp_path / "local"))
 
         assert (tmp_path / "local" / "f").read_text() == "from container"
-        held = machine.download.call_args.args[0]
+        held = machine._download.call_args.args[0]
         assert held.startswith("/host/")
 
     async def test_async_directory_copies_match_sync(self, tmp_path):
         machine = MagicMock()
-        machine.aupload = AsyncMock()
+        machine._aupload = AsyncMock(return_value=_CopyResult(1, "ethernet"))
         # Upload's host command, download's host command, download's cleanup.
         machine.arun = AsyncMock(
             side_effect=[_result(), _result(_STAGED_DIRECTORY), _result()]
@@ -386,15 +392,16 @@ class TestContainerFileStaging:
 
         async def fake_download(src, dst):
             shutil.copy(tmp_path / "remote.tar", dst)
+            return _CopyResult(os.path.getsize(dst), "ethernet")
 
-        machine.adownload = AsyncMock(side_effect=fake_download)
+        machine._adownload = AsyncMock(side_effect=fake_download)
         container = _container(machine)
         container._staging_dir, container._host_dir = "/staging", "/host"
 
         await container.aupload(str(tmp_path / "remote"), "/work/tree")
         await container.adownload("/work/tree", str(tmp_path / "local"))
 
-        held = machine.aupload.await_args.args[1]
+        held = machine._aupload.await_args.args[1]
         staged = "/staging/" + os.path.basename(held)
         assert machine.arun.await_args_list[0] == call(
             self._give_argv(held, staged, _UNPACK, "/work/tree")

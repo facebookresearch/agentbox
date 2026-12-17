@@ -52,6 +52,15 @@ from agentbox.actors.resource_managers import (
     SlurmResourceManager,
     wait_for_pool,
 )
+from agentbox.telemetry import (
+    _adrain,
+    _BARRIER_TIMEOUT_SECS,
+    _drain,
+    _track,
+    _untrack,
+    record_active,
+    span,
+)
 from monarch.actor import ActorError, enable_transport, ProcMesh, this_host
 
 
@@ -312,6 +321,15 @@ class AgentBoxManager:
         )
 
         self._shutdown_done = False
+        # So profile() can drain the resource manager if it's running at exit.
+        _track(self)
+
+    def _telemetry_barrier(self, token: str) -> bool:
+        """Have the resource manager log a telemetry barrier; see ``profile``."""
+        if self._shutdown_done:
+            return False
+        self._manager.telemetry_barrier.choose(token).get(timeout=_BARRIER_TIMEOUT_SECS)
+        return True
 
     # Correctness sketch — release vs. asynchronous fault delivery
     # Monarch delivers faults asynchronously and at the ACTOR level: a fault's
@@ -790,19 +808,26 @@ class AgentBoxManager:
         """
         timeout = self._normalize_machine_acquire_timeout(timeout)
         _check_task_pool_capacity(task_pool_capacity)
-        handle = self._acquire_resource_handle(
-            blocking=blocking,
-            timeout=timeout,
-        )
-        logger.info("Acquired machine: handle=%s", handle.handle_id)
-        worker_name = make_scoped_name("worker", self._fault_scope, handle.handle_id)
-        machine = self._connect_machine(handle, worker_name, task_pool_capacity)
-        # Record the client-side proc-mesh helper processes just spawned by
-        # the connect, while they are still descendants of this process, so
-        # the exit reaper can clean them up even after Monarch orphans them.
-        from agentbox.process import track_monarch_descendants
+        # Covers acquisition only, not how long the machine is held.
+        with span("agentbox.acquire_machine", blocking=blocking) as s:
+            with span("agentbox.acquire_machine.acquire_rpc"):
+                handle = self._acquire_resource_handle(
+                    blocking=blocking,
+                    timeout=timeout,
+                )
+            s.set_attribute("handle_id", handle.handle_id)
+            logger.info("Acquired machine: handle=%s", handle.handle_id)
+            worker_name = make_scoped_name(
+                "worker", self._fault_scope, handle.handle_id
+            )
+            with span("agentbox.acquire_machine.connect"):
+                machine = self._connect_machine(handle, worker_name, task_pool_capacity)
+            # Record the client-side proc-mesh helper processes just spawned by
+            # the connect, while they are still descendants of this process, so
+            # the exit reaper can clean them up even after Monarch orphans them.
+            from agentbox.process import track_monarch_descendants
 
-        track_monarch_descendants()
+            track_monarch_descendants()
         # Register the worker mesh so the fault hook classifies its faults (and any
         # teardown fault after release) against this handle.
         self._mesh_registry.register(
@@ -812,23 +837,28 @@ class AgentBoxManager:
             handle_id=handle.handle_id,
         )
 
+        record_active("machine", 1)
         try:
             yield machine
         finally:
-            # A worker that faulted mid-use was already evicted by the fault hook;
-            # don't return it to the pool (its release RPC would KeyError).
-            record = self._mesh_registry.get(worker_name)
-            worker_failed = record is not None and record.failed
-            self._mesh_registry.mark_released(worker_name)
-            machine.release()
-            if not worker_failed:
-                self._manager.release.choose(handle.handle_id).get()
-            else:
-                logger.info(
-                    "Skipping pool-release of failed worker handle %s (already evicted)",
-                    handle.handle_id,
-                )
-            logger.info("Released machine: handle=%s", handle.handle_id)
+            record_active("machine", -1)
+            with span("agentbox.release_machine", handle_id=handle.handle_id):
+                # A worker that faulted mid-use was already evicted by the fault
+                # hook; don't return it to the pool (its release RPC would KeyError).
+                record = self._mesh_registry.get(worker_name)
+                worker_failed = record is not None and record.failed
+                self._mesh_registry.mark_released(worker_name)
+                with span("agentbox.release_machine.machine_release"):
+                    machine.release()
+                if not worker_failed:
+                    with span("agentbox.release_machine.release_rpc"):
+                        self._manager.release.choose(handle.handle_id).get()
+                else:
+                    logger.info(
+                        "Skipping pool-release of failed worker handle %s (already evicted)",
+                        handle.handle_id,
+                    )
+                logger.info("Released machine: handle=%s", handle.handle_id)
 
     @asynccontextmanager
     async def aacquire_machine(
@@ -852,16 +882,24 @@ class AgentBoxManager:
         """
         timeout = self._normalize_machine_acquire_timeout(timeout)
         _check_task_pool_capacity(task_pool_capacity)
-        handle = await self._aacquire_resource_handle(
-            blocking=blocking,
-            timeout=timeout,
-        )
-        logger.info("Acquired machine: handle=%s", handle.handle_id)
-        worker_name = make_scoped_name("worker", self._fault_scope, handle.handle_id)
-        machine = await self._aconnect_machine(handle, worker_name, task_pool_capacity)
-        from agentbox.process import track_monarch_descendants
+        with span("agentbox.acquire_machine", blocking=blocking) as s:
+            with span("agentbox.acquire_machine.acquire_rpc"):
+                handle = await self._aacquire_resource_handle(
+                    blocking=blocking,
+                    timeout=timeout,
+                )
+            s.set_attribute("handle_id", handle.handle_id)
+            logger.info("Acquired machine: handle=%s", handle.handle_id)
+            worker_name = make_scoped_name(
+                "worker", self._fault_scope, handle.handle_id
+            )
+            with span("agentbox.acquire_machine.connect"):
+                machine = await self._aconnect_machine(
+                    handle, worker_name, task_pool_capacity
+                )
+            from agentbox.process import track_monarch_descendants
 
-        track_monarch_descendants()
+            track_monarch_descendants()
         self._mesh_registry.register(
             worker_name,
             MeshType.WORKER,
@@ -869,23 +907,28 @@ class AgentBoxManager:
             handle_id=handle.handle_id,
         )
 
+        record_active("machine", 1)
         try:
             yield machine
         finally:
-            # A worker that faulted mid-use was already evicted by the fault hook;
-            # don't return it to the pool (its release RPC would KeyError).
-            record = self._mesh_registry.get(worker_name)
-            worker_failed = record is not None and record.failed
-            self._mesh_registry.mark_released(worker_name)
-            await machine.arelease()
-            if not worker_failed:
-                await self._manager.release.choose(handle.handle_id)
-            else:
-                logger.info(
-                    "Skipping pool-release of failed worker handle %s (already evicted)",
-                    handle.handle_id,
-                )
-            logger.info("Released machine: handle=%s", handle.handle_id)
+            record_active("machine", -1)
+            with span("agentbox.release_machine", handle_id=handle.handle_id):
+                # A worker that faulted mid-use was already evicted by the fault
+                # hook; don't return it to the pool (its release RPC would KeyError).
+                record = self._mesh_registry.get(worker_name)
+                worker_failed = record is not None and record.failed
+                self._mesh_registry.mark_released(worker_name)
+                with span("agentbox.release_machine.machine_release"):
+                    await machine.arelease()
+                if not worker_failed:
+                    with span("agentbox.release_machine.release_rpc"):
+                        await self._manager.release.choose(handle.handle_id)
+                else:
+                    logger.info(
+                        "Skipping pool-release of failed worker handle %s (already evicted)",
+                        handle.handle_id,
+                    )
+                logger.info("Released machine: handle=%s", handle.handle_id)
 
     def scale_by(self, n: int) -> None:
         """Grow (``n > 0``) or shrink (``n < 0``, idle workers only) the pool."""
@@ -913,6 +956,13 @@ class AgentBoxManager:
             return
 
         logger.info("Shutting down AgentBoxManager...")
+        _untrack(self)
+        # Let the resource manager's spans reach the collector first.
+        _drain(
+            lambda token: self._manager.telemetry_barrier.choose(token).get(
+                timeout=30.0
+            )
+        )
         self._manager.shutdown.choose().get()
 
         self._fault_hook_stack.close()
@@ -928,6 +978,12 @@ class AgentBoxManager:
             return
 
         logger.info("Shutting down AgentBoxManager...")
+        _untrack(self)
+        await _adrain(
+            lambda token: asyncio.wait_for(
+                _awaited(self._manager.telemetry_barrier.choose(token)), timeout=30.0
+            )
+        )
         await self._manager.shutdown.choose()
 
         self._fault_hook_stack.close()

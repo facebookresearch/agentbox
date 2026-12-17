@@ -141,6 +141,12 @@ class FileTransferDigests:
     transport: Literal["ethernet", "rdma"] = "ethernet"
 
 
+@dataclass(frozen=True)
+class _CopyResult:
+    bytes_transferred: int
+    transport: Literal["ethernet", "rdma"]
+
+
 @dataclass
 class _SinkByteTransferState:
     fd: int
@@ -1014,8 +1020,11 @@ def _copy_file(
     sink_actor: Any = None,
     source_archiver: Callable[[], Any] | None = None,
     sink_archiver: Callable[[], Any] | None = None,
-) -> None:
+) -> _CopyResult:
     """Copy a file or directory from *source_proc_mesh* to *sink_proc_mesh*.
+
+    Return the verified transfer size and transport (for a directory, those of
+    its tar archive).
 
     This is the orchestration behind
     ``Machine.upload`` and ``Machine.download``.
@@ -1059,16 +1068,20 @@ def _copy_file(
     )
     metadata: FileMetadata = source_actor.get_metadata.choose(source_path).get()
     if not metadata.is_dir:
-        _copy_verified(source_actor, sink_actor, source_path, sink_path, metadata)
-        return
+        return _copy_verified(
+            source_actor, sink_actor, source_path, sink_path, metadata
+        )
     packer, unpacker = _archivers(
         source_proc_mesh, sink_proc_mesh, source_archiver, sink_archiver
     )
     archive: FileMetadata = packer.pack_directory.choose(source_path).get()
     staged = _staged_archive_path(sink_path)
     try:
-        _copy_verified(source_actor, sink_actor, archive.filename, staged, archive)
+        result = _copy_verified(
+            source_actor, sink_actor, archive.filename, staged, archive
+        )
         unpacker.unpack_archive.choose(staged, sink_path).get()
+        return result
     except BaseException:
         _discard_quietly(unpacker, staged)
         raise
@@ -1086,7 +1099,7 @@ async def _acopy_file(
     sink_actor: Any = None,
     source_archiver: Callable[[], Any] | None = None,
     sink_archiver: Callable[[], Any] | None = None,
-) -> None:
+) -> _CopyResult:
     """Async-native counterpart of :func:`_copy_file`.
 
     Behaves identically but awaits every Monarch future, so it can run inside a
@@ -1098,20 +1111,20 @@ async def _acopy_file(
     )
     metadata: FileMetadata = await source_actor.get_metadata.choose(source_path)
     if not metadata.is_dir:
-        await _acopy_verified(
+        return await _acopy_verified(
             source_actor, sink_actor, source_path, sink_path, metadata
         )
-        return
     packer, unpacker = _archivers(
         source_proc_mesh, sink_proc_mesh, source_archiver, sink_archiver
     )
     archive: FileMetadata = await packer.pack_directory.choose(source_path)
     staged = _staged_archive_path(sink_path)
     try:
-        await _acopy_verified(
+        result = await _acopy_verified(
             source_actor, sink_actor, archive.filename, staged, archive
         )
         await unpacker.unpack_archive.choose(staged, sink_path)
+        return result
     except BaseException:
         await _adiscard_quietly(unpacker, staged)
         raise
@@ -1157,7 +1170,7 @@ def _copy_verified(
     source_path: str,
     sink_path: str,
     metadata: FileMetadata,
-) -> None:
+) -> _CopyResult:
     """Stream one file and check its digests, retrying on a mismatch."""
     transfer_ids: list[str] = []
     succeeded = False
@@ -1180,10 +1193,10 @@ def _copy_verified(
             )
             last_error = _check_digests(digests, attempt, source_path, sink_path)
             if last_error is None:
-                break
-        if last_error is not None:
-            raise last_error
-        succeeded = True
+                succeeded = True
+                return _CopyResult(metadata.size, digests.transport)
+        assert last_error is not None
+        raise last_error
     finally:
         # Safety net: close this copy's sink transfers in case the source
         # actor failed before sending an abort. Only these: the sink is shared
@@ -1204,7 +1217,7 @@ async def _acopy_verified(
     source_path: str,
     sink_path: str,
     metadata: FileMetadata,
-) -> None:
+) -> _CopyResult:
     """Async-native counterpart of :func:`_copy_verified`."""
     transfer_ids: list[str] = []
     succeeded = False
@@ -1227,10 +1240,10 @@ async def _acopy_verified(
             )
             last_error = _check_digests(digests, attempt, source_path, sink_path)
             if last_error is None:
-                break
-        if last_error is not None:
-            raise last_error
-        succeeded = True
+                succeeded = True
+                return _CopyResult(metadata.size, digests.transport)
+        assert last_error is not None
+        raise last_error
     finally:
         for transfer_id in [] if succeeded else transfer_ids:  # As in _copy_verified.
             try:

@@ -47,10 +47,12 @@ from agentbox.actors.target import ExecutionTarget
 from agentbox.remote.file_transfer import (
     _acopy_file,
     _copy_file,
+    _CopyResult,
     FileCopyError,
     local_transfer_mesh,
     TransferEndpoints,
 )
+from agentbox.telemetry import _adrain, _drain, _track, _untrack, span, Span, traced
 from monarch.actor import Actor, endpoint, ProcMesh
 
 
@@ -80,6 +82,17 @@ def _check_task_pool_capacity(capacity: int) -> int:
     return capacity
 
 
+def _record_copy_result(s: Span, result: _CopyResult) -> None:
+    s.set_attribute("bytes_transferred", result.bytes_transferred)
+    s.set_attribute("transport", result.transport)
+
+
+def _copy_to_attrs(
+    _self: object, destination: object, remote_path: str, dest_path: str
+) -> dict[str, object]:
+    return {"source": remote_path, "dest": dest_path}
+
+
 class _MachineActor(Actor):
     """Lightweight actor running on the remote machine for metadata queries."""
 
@@ -94,10 +107,22 @@ class _MachineActor(Actor):
         proc and, through supervision, the client. The probe always runs
         first and alone, so importing here makes later spawns race-free.
         """
-        import agentbox.remote.file_transfer  # noqa: F401
-        import agentbox.remote.pty  # noqa: F401
-        import agentbox.remote.subprocess  # noqa: F401
-        import agentbox.tasks.pool  # noqa: F401
+        import socket
+
+        from agentbox.telemetry import span
+
+        with span("agentbox.machine.init", hostname=socket.gethostname()):
+            import agentbox.remote.file_transfer  # noqa: F401
+            import agentbox.remote.pty  # noqa: F401
+            import agentbox.remote.subprocess  # noqa: F401
+            import agentbox.tasks.pool  # noqa: F401
+
+    @endpoint
+    def telemetry_barrier(self, token: str) -> None:
+        """Log a telemetry barrier marker from this process."""
+        from agentbox.telemetry import _emit_barrier
+
+        _emit_barrier(token)
 
     @endpoint
     def hostname(self) -> str:
@@ -139,6 +164,8 @@ class Machine(ExecutionTarget):
             client fault hook can classify it.
     """
 
+    _telemetry_name = "machine"
+
     def __init__(
         self,
         proc_mesh: ProcMesh,
@@ -179,6 +206,17 @@ class Machine(ExecutionTarget):
         # Probe the worker eagerly so an unreachable mesh fails at construction.
         if _record_init:
             self._ensure_actor().init.choose().get()
+        # So profile() can drain the worker if it's still running at exit.
+        _track(self)
+
+    def _telemetry_barrier(self, token: str) -> bool:
+        """Have the worker log a telemetry barrier; see :func:`profile`."""
+        with self._lifecycle_lock:
+            actor_mesh = self._actor_mesh
+        if actor_mesh is None:
+            return False  # No worker actor yet, so no worker spans.
+        actor_mesh.telemetry_barrier.choose(token).get(timeout=_MESH_STOP_TIMEOUT)
+        return True
 
     async def _arecord_init(self) -> None:
         """Await the worker-side readiness probe (async init path)."""
@@ -458,6 +496,7 @@ class Machine(ExecutionTarget):
             transfer, self._transfer = self._transfer, None
             actor_mesh = self._actor_mesh
             self._actor_mesh = None
+        _untrack(self)
 
         with self._task_pool_lock:
             task_pool = self._task_pool
@@ -472,6 +511,13 @@ class Machine(ExecutionTarget):
                 logger.debug("Error closing task pool", exc_info=True)
         for endpoints in transfer or ():
             endpoints.stop()
+        if self._owns_proc_mesh and actor_mesh is not None:
+            # Spans still in flight when the worker stops are lost.
+            _drain(
+                lambda token: actor_mesh.telemetry_barrier.choose(token).get(
+                    timeout=_MESH_STOP_TIMEOUT
+                )
+            )
         self._stop_mesh(actor_mesh)
         # Remote mesh is only ours to stop when we created it via from_handle();
         # its owned host mesh travels with us as ``_owned_host_mesh``.
@@ -496,6 +542,7 @@ class Machine(ExecutionTarget):
             transfer, self._transfer = self._transfer, None
             actor_mesh = self._actor_mesh
             self._actor_mesh = None
+        _untrack(self)
 
         with self._task_pool_lock:
             task_pool = self._task_pool
@@ -508,6 +555,13 @@ class Machine(ExecutionTarget):
                 logger.debug("Error closing task pool", exc_info=True)
         for endpoints in transfer or ():
             await endpoints.astop()
+        if self._owns_proc_mesh and actor_mesh is not None:
+            await _adrain(
+                lambda token: asyncio.wait_for(
+                    actor_mesh.telemetry_barrier.choose(token),
+                    timeout=_MESH_STOP_TIMEOUT,
+                )
+            )
         await self._astop_mesh(actor_mesh)
         if self._owns_proc_mesh:
             await self._astop_mesh(self._proc_mesh, host=self._owned_host_mesh)
@@ -544,61 +598,90 @@ class Machine(ExecutionTarget):
         return local_path
 
     def upload(self, local_path: str, remote_path: str) -> None:
-        local_path = self._check_local_source(local_path)
-        local, remote = self._ensure_transfer()
-        _copy_file(
-            local.proc_mesh,
-            remote.proc_mesh,
-            local_path,
-            remote_path,
-            source_actor=local.source,
-            sink_actor=remote.sink,
-            source_archiver=local.archiver,
-            sink_archiver=remote.archiver,
-        )
+        self._upload(local_path, remote_path)
+
+    def _upload(self, local_path: str, remote_path: str) -> _CopyResult:
+        with span("agentbox.machine.upload", source=local_path, dest=remote_path) as s:
+            local_path = self._check_local_source(local_path)
+            local, remote = self._ensure_transfer()
+            result = _copy_file(
+                local.proc_mesh,
+                remote.proc_mesh,
+                local_path,
+                remote_path,
+                source_actor=local.source,
+                sink_actor=remote.sink,
+                source_archiver=local.archiver,
+                sink_archiver=remote.archiver,
+            )
+            _record_copy_result(s, result)
+            return result
 
     def download(self, remote_path: str, local_path: str) -> None:
-        local, remote = self._ensure_transfer()
-        _copy_file(
-            remote.proc_mesh,
-            local.proc_mesh,
-            remote_path,
-            os.path.abspath(local_path),
-            source_actor=remote.source,
-            sink_actor=local.sink,
-            source_archiver=remote.archiver,
-            sink_archiver=local.archiver,
-        )
+        self._download(remote_path, local_path)
+
+    def _download(self, remote_path: str, local_path: str) -> _CopyResult:
+        with span(
+            "agentbox.machine.download", source=remote_path, dest=local_path
+        ) as s:
+            local, remote = self._ensure_transfer()
+            result = _copy_file(
+                remote.proc_mesh,
+                local.proc_mesh,
+                remote_path,
+                os.path.abspath(local_path),
+                source_actor=remote.source,
+                sink_actor=local.sink,
+                source_archiver=remote.archiver,
+                sink_archiver=local.archiver,
+            )
+            _record_copy_result(s, result)
+            return result
 
     async def aupload(self, local_path: str, remote_path: str) -> None:
         """Async-native counterpart of :meth:`upload`."""
-        local_path = self._check_local_source(local_path)
-        local, remote = await self._aensure_transfer()
-        await _acopy_file(
-            local.proc_mesh,
-            remote.proc_mesh,
-            local_path,
-            remote_path,
-            source_actor=local.source,
-            sink_actor=remote.sink,
-            source_archiver=local.archiver,
-            sink_archiver=remote.archiver,
-        )
+        await self._aupload(local_path, remote_path)
+
+    async def _aupload(self, local_path: str, remote_path: str) -> _CopyResult:
+        with span("agentbox.machine.upload", source=local_path, dest=remote_path) as s:
+            local_path = self._check_local_source(local_path)
+            local, remote = await self._aensure_transfer()
+            result = await _acopy_file(
+                local.proc_mesh,
+                remote.proc_mesh,
+                local_path,
+                remote_path,
+                source_actor=local.source,
+                sink_actor=remote.sink,
+                source_archiver=local.archiver,
+                sink_archiver=remote.archiver,
+            )
+            _record_copy_result(s, result)
+            return result
 
     async def adownload(self, remote_path: str, local_path: str) -> None:
         """Async-native counterpart of :meth:`download`."""
-        local, remote = await self._aensure_transfer()
-        await _acopy_file(
-            remote.proc_mesh,
-            local.proc_mesh,
-            remote_path,
-            os.path.abspath(local_path),
-            source_actor=remote.source,
-            sink_actor=local.sink,
-            source_archiver=remote.archiver,
-            sink_archiver=local.archiver,
-        )
+        await self._adownload(remote_path, local_path)
 
+    async def _adownload(self, remote_path: str, local_path: str) -> _CopyResult:
+        with span(
+            "agentbox.machine.download", source=remote_path, dest=local_path
+        ) as s:
+            local, remote = await self._aensure_transfer()
+            result = await _acopy_file(
+                remote.proc_mesh,
+                local.proc_mesh,
+                remote_path,
+                os.path.abspath(local_path),
+                source_actor=remote.source,
+                sink_actor=local.sink,
+                source_archiver=remote.archiver,
+                sink_archiver=local.archiver,
+            )
+            _record_copy_result(s, result)
+            return result
+
+    @traced("agentbox.machine.copy_to", _copy_to_attrs)
     def copy_to(self, destination: Machine, remote_path: str, dest_path: str) -> None:
         """Copy *remote_path* on this machine to *dest_path* on *destination*.
 
@@ -620,6 +703,7 @@ class Machine(ExecutionTarget):
             sink_archiver=sink.archiver,
         )
 
+    @traced("agentbox.machine.copy_to", _copy_to_attrs)
     async def acopy_to(
         self, destination: Machine, remote_path: str, dest_path: str
     ) -> None:

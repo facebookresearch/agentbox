@@ -32,6 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from agentbox.env import scrubbed_slurm_env
+from agentbox.telemetry import traced
 
 
 logger = logging.getLogger(__name__)
@@ -152,6 +153,10 @@ class SlurmArrayChunk:
     )
     _last_poll_ok: bool = field(default=True, init=False, repr=False)
 
+    @traced(
+        "agentbox.slurm.sbatch",
+        lambda self: {"chunk_size": self.chunk_size, "max_parallel": self.max_parallel},
+    )
     def submit(self) -> str:  # noqa: C901
         """Build and submit the sbatch job array script.
 
@@ -287,6 +292,7 @@ class SlurmArrayChunk:
             raise RuntimeError("Cannot poll before submit()")
         return self._poll_tasks_impl()
 
+    @traced("agentbox.slurm.squeue", lambda self: {"job_id": self.array_job_id})
     def _poll_tasks_impl(self) -> list[ArrayTaskInfo]:  # noqa: C901
         assert self.array_job_id is not None  # guarded by poll_tasks()
         tasks: list[ArrayTaskInfo] = []
@@ -425,6 +431,10 @@ class SlurmArrayChunk:
 
         return newly_dead
 
+    @traced(
+        "agentbox.slurm.scancel",
+        lambda self, task_id: {"job_id": self.array_job_id, "task_id": task_id},
+    )
     def cancel_task(self, task_id: int) -> None:
         """Cancel a specific array task."""
         if self.array_job_id is None:
@@ -444,6 +454,7 @@ class SlurmArrayChunk:
 
         self._cancel_all_impl()
 
+    @traced("agentbox.slurm.scancel", lambda self: {"job_id": self.array_job_id})
     def _cancel_all_impl(self) -> None:
         assert self.array_job_id is not None  # guarded by cancel_all()
         try:

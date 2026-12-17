@@ -76,6 +76,7 @@ manager.wait_for_workers(min_available=16)
 - [Containers](docs/containers.md)
 - [Applications](src/agentbox/applications/README.md)
 - [API map](docs/api.md)
+- [Telemetry](docs/telemetry.md)
 - [Examples](docs/examples.md)
 
 ## Contributing

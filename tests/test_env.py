@@ -144,7 +144,8 @@ def test_ensure_short_tmpdir_warns_when_target_too_long(monkeypatch, tmp_path, c
     # honored, but should warn so the eventual SUN_LEN error is diagnosable.
     long_dir = tmp_path / ("d" * 60) / "tmp"  # well over the 40-byte limit
     monkeypatch.setenv("AGENTBOX_TMPDIR", str(long_dir))
-    monkeypatch.delenv("TMPDIR", raising=False)
+    # Register TMPDIR for restoration even if it was unset before the test.
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
     # Snapshot tempfile.tempdir so monkeypatch restores it after the call mutates it.
     monkeypatch.setattr(tempfile, "tempdir", tempfile.tempdir)
 
