@@ -41,6 +41,7 @@ pytest.importorskip("verifiers")
 import verifiers.v1 as vf  # noqa: E402
 from agentbox.applications.container_pool import (  # noqa: E402
     ContainerFileError,
+    ContainerFileNotFoundError,
     ContainerSpec,
 )
 from agentbox.applications.verifiers_runtime import _backend as rt  # noqa: E402
@@ -54,6 +55,9 @@ class FakeRef:
         self.runs: list[tuple[list[str], dict[str, Any]]] = []
         self.writes: list[tuple[str, bytes]] = []
         self.write_error: Exception | None = None
+        self.files: dict[str, bytes] = {}
+        self.reads: list[tuple[str, int | None]] = []
+        self.output_limit = 1 << 20
 
     async def arun(
         self, argv: list[str], **kwargs: Any
@@ -65,6 +69,21 @@ class FakeRef:
         if self.write_error is not None:
             raise self.write_error
         self.writes.append((path, data))
+
+    async def aread_bytes(self, path: str, *, max_bytes: int | None = None) -> bytes:
+        # As the service reads: at most max_bytes, and never a file cut at its
+        # output limit.
+        self.reads.append((path, max_bytes))
+        if path not in self.files:
+            raise ContainerFileNotFoundError(f"{path}: No such file or directory")
+        limit = self.output_limit
+        count = limit + 1 if max_bytes is None else min(max_bytes, limit + 1)
+        data = self.files[path][:count]
+        if len(data) > limit:
+            raise ContainerFileError(
+                f"{path} is larger than the service's output limit"
+            )
+        return data
 
 
 class FakeClient:
@@ -164,6 +183,28 @@ async def test_start_run_write_teardown(client: FakeClient) -> None:
     assert client.released == [client.ref]
     await backend.teardown()  # idempotent
     assert len(client.released) == 1
+
+
+async def test_reads_go_through_the_pool_file_api(client: FakeClient) -> None:
+    """Verifiers' default read goes through run, whose output the pool cuts; a
+    file read through the file API is whole or raises."""
+    backend = make_backend()
+    await backend.start()
+    runtime = vf.Runtime(backend)
+    client.ref.output_limit = 8
+    client.ref.files = {"/app/reward.txt": b"1", "/logs/big": b"x" * 9}
+
+    assert await runtime.read("reward.txt") == b"1"  # relative to the working directory
+    assert await runtime.read("reward.txt", max_bytes=1) == b"1"
+    # Runtime.read asks for one byte more to tell an exact fit from a longer file.
+    assert client.ref.reads == [("/app/reward.txt", None), ("/app/reward.txt", 2)]
+    with pytest.raises(vf.SandboxError, match="over the 4 byte limit"):
+        await runtime.read("/logs/big", max_bytes=4)
+    with pytest.raises(vf.SandboxError, match="output limit"):
+        await runtime.read("/logs/big")
+    with pytest.raises(vf.SandboxError, match="No such file"):
+        await runtime.read("/logs/verifier/reward.json", max_bytes=4096)
+    assert not client.ref.runs
 
 
 async def test_task_env_overrides_tar_options(client: FakeClient) -> None:

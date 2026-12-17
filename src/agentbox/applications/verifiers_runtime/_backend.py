@@ -42,6 +42,7 @@ installed.
 from __future__ import annotations
 
 import logging
+import posixpath
 from typing import ClassVar
 
 from agentbox.applications.container_pool import (
@@ -52,6 +53,7 @@ from agentbox.applications.container_pool import (
 )
 from agentbox.applications.verifiers_runtime import _relay
 from verifiers.v1.configs.runtime import CustomRuntimeConfig
+from verifiers.v1.errors import SandboxError
 from verifiers.v1.runtimes.backends.custom import CustomRuntimeInfo
 from verifiers.v1.runtimes.base import ProgramResult, RuntimeBackend
 from verifiers.v1.runtimes.runtime import Runtime
@@ -215,6 +217,26 @@ class AgentBoxBackend(RuntimeBackend):
             "AgentBoxBackend has no streaming exec (run_background starts "
             "detached processes); Terminus and Harbor grading don't need it"
         )
+
+    async def read(
+        self, runtime: Runtime, path: str, max_bytes: int | None = None
+    ) -> bytes:
+        """Return the contents of *path* in the container, at most *max_bytes*,
+        through the pool's file API; a relative *path* is relative to the working
+        directory.
+
+        Raises:
+            SandboxError: If the file is missing or can't be read, or is larger
+                than the service's output limit (Verifiers' default read goes
+                through ``run``, whose output the pool cuts at that limit).
+        """
+        ref = self._require_ref()
+        try:
+            return await ref.aread_bytes(
+                posixpath.join(self._workdir or "/", path), max_bytes=max_bytes
+            )
+        except ContainerFileError as error:
+            raise SandboxError(str(error)) from None
 
     async def write(self, runtime: Runtime, path: str, data: bytes) -> None:
         try:
