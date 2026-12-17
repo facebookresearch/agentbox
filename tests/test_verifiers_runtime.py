@@ -43,6 +43,7 @@ from agentbox.applications.container_pool import (  # noqa: E402
     ContainerFileError,
     ContainerFileNotFoundError,
     ContainerSpec,
+    PoolUnavailableError,
 )
 from agentbox.applications.verifiers_runtime import _backend as rt  # noqa: E402
 
@@ -245,29 +246,95 @@ async def test_interrupted_teardown_leaves_the_container_to_cleanup(
     assert client.released_sync == [client.ref]
 
 
-async def test_process_client_is_cached_until_closed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+class StandInClient:
+    """Stands in for ContainerPoolClient's creation and closing."""
+
     created: list[Any] = []
+    failures = 0  # creations left to fail
+    gate: asyncio.Event | None = None  # creations wait for it
 
-    class Client:
-        closed = False
+    def __init__(self) -> None:
+        self.closed = False
 
-        @classmethod
-        async def afrom_env(cls, *, wait: float) -> Any:
-            created.append(cls())
-            return created[-1]
+    @classmethod
+    async def afrom_env(cls, *, wait: float) -> Any:
+        await asyncio.sleep(0)  # let concurrent callers in
+        if cls.gate is not None:
+            await cls.gate.wait()
+        if cls.failures:
+            cls.failures -= 1
+            raise PoolUnavailableError("no service yet")
+        cls.created.append(cls())
+        return cls.created[-1]
 
-        async def aclose(self) -> None:
-            self.closed = True
+    async def aclose(self) -> None:
+        self.closed = True
 
-    monkeypatch.setattr(rt, "ContainerPoolClient", Client)
-    await rt.aclose_client()
+
+@pytest.fixture
+def stand_in_client(monkeypatch: pytest.MonkeyPatch) -> type[StandInClient]:
+    monkeypatch.setattr(StandInClient, "created", [])
+    monkeypatch.setattr(rt, "ContainerPoolClient", StandInClient)
+    return StandInClient
+
+
+async def test_the_loops_client_is_cached_until_closed(
+    stand_in_client: type[StandInClient],
+) -> None:
     assert rt.cached_client() is None
     first = await rt.get_client()
     assert await rt.get_client() is first and rt.cached_client() is first
     await rt.aclose_client()
-    assert first.closed and rt.cached_client() is None and len(created) == 1
+    assert first.closed and rt.cached_client() is None
+    assert len(stand_in_client.created) == 1
+    await rt.aclose_client()  # nothing left
+
+
+async def test_concurrent_first_calls_share_one_client(
+    stand_in_client: type[StandInClient],
+) -> None:
+    clients = await asyncio.gather(*(rt.get_client() for _ in range(32)))
+    assert len(stand_in_client.created) == 1
+    assert all(client is clients[0] for client in clients)
+    await rt.aclose_client()
+
+
+async def test_a_failed_creation_is_retried(
+    stand_in_client: type[StandInClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(stand_in_client, "failures", 1)
+    with pytest.raises(PoolUnavailableError):
+        await rt.get_client()
+    assert rt.cached_client() is None
+    client = await rt.get_client()
+    assert stand_in_client.created == [client]
+    await rt.aclose_client()
+
+
+async def test_closing_cancels_a_creation_in_progress(
+    stand_in_client: type[StandInClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(stand_in_client, "gate", asyncio.Event())
+    waiting = asyncio.ensure_future(rt.get_client())
+    await asyncio.sleep(0.01)
+    await rt.aclose_client()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    assert not stand_in_client.created and rt.cached_client() is None
+
+
+def test_each_event_loop_gets_its_own_client(
+    stand_in_client: type[StandInClient],
+) -> None:
+    async def evaluation() -> Any:
+        client = await rt.get_client()
+        assert rt.cached_client() is client
+        return client
+
+    # An evaluation per asyncio.run, without closing the client in between.
+    first, second = asyncio.run(evaluation()), asyncio.run(evaluation())
+    assert first is not second and stand_in_client.created == [first, second]
+    assert rt.cached_client() is None  # no running loop
 
 
 async def test_cleanup_releases_synchronously(client: FakeClient) -> None:

@@ -41,6 +41,8 @@ installed.
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import logging
 import posixpath
 from typing import ClassVar
@@ -102,25 +104,61 @@ class AgentBoxRuntimeConfig(CustomRuntimeConfig):
     """Seconds to wait for the pool's service to come up (its service file to appear)."""
 
 
-_client_cache: list[ContainerPoolClient] = []
+# One client per event loop, as a client belongs to the loop it was created on
+# (each asyncio.run of an evaluation is a new one). Concurrent first calls share
+# one creation; a failed creation is forgotten, so the next call retries.
+_clients: dict[asyncio.AbstractEventLoop, asyncio.Task[ContainerPoolClient]] = {}
+
+
+def _creation() -> asyncio.Task[ContainerPoolClient] | None:
+    """This event loop's client creation, if any; drops those of closed loops."""
+    for loop in [loop for loop in _clients if loop.is_closed()]:
+        del _clients[loop]
+    try:
+        return _clients.get(asyncio.get_running_loop())
+    except RuntimeError:  # no running loop
+        return None
+
+
+def _forget_failure(
+    loop: asyncio.AbstractEventLoop, creation: asyncio.Task[ContainerPoolClient]
+) -> None:
+    failed = creation.cancelled() or creation.exception() is not None
+    if failed and _clients.get(loop) is creation:
+        del _clients[loop]
 
 
 async def get_client(wait: float = 0.0) -> ContainerPoolClient:
-    """This process's client, created on first use from the environment."""
-    if not _client_cache:
-        _client_cache.append(await ContainerPoolClient.afrom_env(wait=wait))
-    return _client_cache[0]
+    """This event loop's client, created on first use from the environment."""
+    creation = _creation()
+    if creation is None:
+        loop = asyncio.get_running_loop()
+        creation = loop.create_task(ContainerPoolClient.afrom_env(wait=wait))
+        creation.add_done_callback(functools.partial(_forget_failure, loop))
+        _clients[loop] = creation
+    # A caller that gives up doesn't cancel the creation the others wait on.
+    return await asyncio.shield(creation)
 
 
 def cached_client() -> ContainerPoolClient | None:
-    """This process's client if it has one, without connecting."""
-    return _client_cache[0] if _client_cache else None
+    """This event loop's client if it has one, without connecting."""
+    creation = _creation()
+    if creation is None or not creation.done() or creation.cancelled():
+        return None
+    return None if creation.exception() is not None else creation.result()
 
 
 async def aclose_client() -> None:
-    """Close and forget this process's client (at shutdown, or for a new service)."""
-    while _client_cache:
-        await _client_cache.pop().aclose()
+    """Close and forget this event loop's client (at shutdown, or for a new
+    service); a creation still in progress is cancelled."""
+    creation = _creation()
+    if creation is None:
+        return
+    del _clients[asyncio.get_running_loop()]
+    creation.cancel()
+    await asyncio.wait([creation])
+    if not creation.cancelled() and creation.exception() is None:
+        await creation.result().aclose()
 
 
 class AgentBoxBackend(RuntimeBackend):
