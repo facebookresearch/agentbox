@@ -247,3 +247,21 @@ async def test_spawn_rejects_other_worker_configs() -> None:
     system = make_system([FakeHostMesh(hosts=1)])
     with pytest.raises(TypeError, match="AgentBoxVerifiersRolloutWorker"):
         await system.spawn_rollout_workers(object(), num_workers=1, num_threads=1)  # type: ignore[arg-type]
+
+
+def test_open_file_limit_is_raised(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[int, int]] = []
+    limits = {"soft": 1024, "hard": 4096}
+    monkeypatch.setattr(
+        actor_system_module.resource,
+        "getrlimit",
+        lambda _: (limits["soft"], limits["hard"]),
+    )
+    monkeypatch.setattr(
+        actor_system_module.resource, "setrlimit", lambda _, v: calls.append(v)
+    )
+    assert actor_system_module._raise_open_file_limit() == 4096
+    assert calls == [(4096, 4096)]
+    limits["soft"] = 8192  # already high enough: left alone
+    calls.clear()
+    assert actor_system_module._raise_open_file_limit() == 8192 and not calls

@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import resource
 import time
 from dataclasses import dataclass, replace
 from typing import Any
@@ -59,6 +60,24 @@ AGENTBOX_PROCS = "agentbox_procs_titanrl"
 
 _SERVICE_SHUTDOWN_TIMEOUT = 600.0
 _MACHINE_TIMEOUT = 300.0
+_OPEN_FILE_LIMIT = 65536
+
+
+def _raise_open_file_limit() -> int:
+    """Raise this process's soft open-file limit toward the hard one, as the pool's
+    ``serve`` does: the pool serves on this process, and every in-flight request
+    holds a socket (a common default of 1024 is below the recipe's 1248 slots)."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    wanted = (
+        _OPEN_FILE_LIMIT
+        if hard == resource.RLIM_INFINITY
+        else min(hard, _OPEN_FILE_LIMIT)
+    )
+    if soft < wanted:
+        with contextlib.suppress(ValueError, OSError):
+            resource.setrlimit(resource.RLIMIT_NOFILE, (wanted, hard))
+            soft = wanted
+    return soft
 
 
 class ColocatedActorSystem(MonarchActorSystem):
@@ -164,6 +183,7 @@ class ColocatedActorSystem(MonarchActorSystem):
             memory_factor=c.memory_factor,
             memory_headroom_gb=c.memory_headroom_gb,
         )
+        logger.info("open file limit: %d", _raise_open_file_limit())
         # The service (and its fault hook) first, so a failing AgentBox proc
         # can't end the job while the hosts come up.
         self._service = await start_container_pool(
